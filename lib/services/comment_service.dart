@@ -57,6 +57,35 @@ class CommentBatchSyncState {
   }
 }
 
+/// 评论本会话内的点赞/反对状态覆盖（避免列表内存缓存导致跨页面或取消操作后状态回弹）
+class CommentReactionOverride {
+  final bool? isPraised;
+  final int? praiseCount;
+  final bool? isOpposed;
+  final int? opposeCount;
+
+  const CommentReactionOverride({
+    this.isPraised,
+    this.praiseCount,
+    this.isOpposed,
+    this.opposeCount,
+  });
+
+  CommentReactionOverride merge({
+    bool? isPraised,
+    int? praiseCount,
+    bool? isOpposed,
+    int? opposeCount,
+  }) {
+    return CommentReactionOverride(
+      isPraised: isPraised ?? this.isPraised,
+      praiseCount: praiseCount ?? this.praiseCount,
+      isOpposed: isOpposed ?? this.isOpposed,
+      opposeCount: opposeCount ?? this.opposeCount,
+    );
+  }
+}
+
 /// 医考帮评论、我的点赞 (mypraise) 与我的评论 (mycomment) 同步及本地归纳管理服务
 class CommentService {
   static final CommentService instance = CommentService._internal();
@@ -66,6 +95,11 @@ class CommentService {
 
   /// 全局点赞/评论变动通知器（触发 UI 实时刷新）
   final ValueNotifier<int> commentSyncEventNotifier = ValueNotifier<int>(0);
+
+  final Map<String, CommentReactionOverride> _reactionOverrides = {};
+
+  CommentReactionOverride? getReactionOverride(String commentId) =>
+      _reactionOverrides[commentId];
 
   /// 全局批量扫描同步状态（跨页面生命周期保持）
   final ValueNotifier<CommentBatchSyncState> batchSyncNotifier =
@@ -167,6 +201,15 @@ class CommentService {
     return list.map((e) => e.commentId).toSet();
   }
 
+  /// 获取某题目下已保存在本地的反对评论 ID 集合
+  Future<Set<String>> getLocalOpposedCommentIds(String questionId) async {
+    final list = await getLocalComments(
+      questionId,
+      category: SavedCommentCategory.oppose,
+    );
+    return list.map((e) => e.commentId).toSet();
+  }
+
   /// 获取所有本地归纳保存的点赞或评论（按时间倒序）
   Future<List<SavedComment>> getAllSavedComments({
     SavedCommentCategory? category,
@@ -244,6 +287,15 @@ class CommentService {
             c,
             questionId: questionId,
             category: SavedCommentCategory.praise.value,
+          ),
+        );
+      }
+      if (c.isOppose == '1') {
+        toSave.add(
+          SavedComment.fromApiComment(
+            c,
+            questionId: questionId,
+            category: SavedCommentCategory.oppose.value,
           ),
         );
       }
@@ -518,10 +570,42 @@ class CommentService {
     return result;
   }
 
-  /// 点赞评论并自动归纳保存至本地「我的点赞」及云同步
+  /// 点赞或取消点赞评论，并同步本地「我的点赞」与云端 Outbox
   Future<Map<String, dynamic>> praiseComment({
     required Comment comment,
     required Question question,
+    bool cancel = false, // false: 点赞(type=1), true: 取消点赞(type=0)
+  }) {
+    return _submitReaction(
+      endpoint: '/Comment/Main/praise',
+      comment: comment,
+      question: question,
+      category: SavedCommentCategory.praise,
+      cancel: cancel,
+    );
+  }
+
+  /// 反对或取消反对评论，并同步本地「我的反对」与云端 Outbox
+  Future<Map<String, dynamic>> opposeComment({
+    required Comment comment,
+    required Question question,
+    bool cancel = false, // false: 反对(type=1), true: 取消反对(type=0)
+  }) {
+    return _submitReaction(
+      endpoint: '/Comment/Main/oppose',
+      comment: comment,
+      question: question,
+      category: SavedCommentCategory.oppose,
+      cancel: cancel,
+    );
+  }
+
+  Future<Map<String, dynamic>> _submitReaction({
+    required String endpoint,
+    required Comment comment,
+    required Question question,
+    required SavedCommentCategory category,
+    required bool cancel,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     final meta = await YkbSyncService.instance.resolveQuestionMeta(
@@ -532,10 +616,10 @@ class CommentService {
         ? meta.subjectId
         : (prefs.getString('identityId') ?? meta.identityId);
 
-    final resp = await basicReq('/Comment/Main/praise', {
+    final resp = await basicReq(endpoint, {
       'id': comment.id,
       'obj_id': question.id,
-      'type': '1',
+      'type': cancel ? '0' : '1',
       'comment_type': '2',
       'module_type': '1',
       'subject_id': meta.subjectId,
@@ -547,36 +631,40 @@ class CommentService {
 
     final code = resp['code']?.toString() ?? '';
     if (code == '200') {
-      final currentPraise = int.tryParse(comment.praiseNum) ?? 0;
-      final praisedComment = Comment(
-        id: comment.id,
-        objId: question.id,
-        userId: comment.userId,
-        content: comment.content,
-        praiseNum: '${currentPraise + 1}',
-        opposeNum: comment.opposeNum,
-        floorNum: comment.floorNum,
-        replies: comment.replies,
-        school: comment.school,
-        ctime: comment.ctime,
-        ctimeTimestamp: comment.ctimeTimestamp,
-        avatar: comment.avatar,
-        nickname: comment.nickname,
-        imgs: comment.imgs,
-        cimgs: comment.cimgs,
-        imgWatermark: comment.imgWatermark,
-        parentId: comment.parentId,
-        isPraise: '1',
-        isAuthor: comment.isAuthor,
-        reply: comment.reply,
+      final isPraise = category == SavedCommentCategory.praise;
+      final existing = _reactionOverrides[comment.id];
+      final baseCount = isPraise
+          ? (existing?.praiseCount ?? (int.tryParse(comment.praiseNum) ?? 0))
+          : (existing?.opposeCount ?? (int.tryParse(comment.opposeNum) ?? 0));
+      final nextCount =
+          cancel ? (baseCount - 1).clamp(0, 1 << 30) : baseCount + 1;
+
+      _reactionOverrides[comment.id] = (existing ?? const CommentReactionOverride())
+          .merge(
+        isPraised: isPraise ? !cancel : null,
+        praiseCount: isPraise ? nextCount : null,
+        isOpposed: !isPraise ? !cancel : null,
+        opposeCount: !isPraise ? nextCount : null,
       );
-      final saved = SavedComment.fromApiComment(
-        praisedComment,
-        questionId: question.id,
-        category: SavedCommentCategory.praise.value,
-        fallbackTimestamp: DateTime.now().millisecondsSinceEpoch,
-      );
-      await saveComment(saved, question: question);
+
+      if (cancel) {
+        await deleteSavedComment(SavedComment.buildId(category.value, comment.id));
+      } else {
+        final updatedComment = comment.copyWith(
+          objId: question.id,
+          praiseNum: isPraise ? '$nextCount' : comment.praiseNum,
+          opposeNum: !isPraise ? '$nextCount' : comment.opposeNum,
+          isPraise: isPraise ? '1' : comment.isPraise,
+          isOppose: !isPraise ? '1' : comment.isOppose,
+        );
+        final saved = SavedComment.fromApiComment(
+          updatedComment,
+          questionId: question.id,
+          category: category.value,
+          fallbackTimestamp: DateTime.now().millisecondsSinceEpoch,
+        );
+        await saveComment(saved, question: question);
+      }
     }
     return resp;
   }

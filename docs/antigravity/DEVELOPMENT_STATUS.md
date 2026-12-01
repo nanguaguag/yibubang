@@ -1,5 +1,19 @@
 # 当前开发状态
 
+## 2026-12-01 评论递归赞踩隔离、反对高亮修复及取消点赞/反对/取消反对同步闭环（完成）
+
+1. **递归评论赞踩状态隔离与反对高亮 Bug 修复 (`lib/screens/comment_page.dart`, `lib/screens/comment_reply_page.dart`, `lib/screens/question_comments_page.dart`, `lib/models/comment.dart`)**：
+   - 定位递归评论赞数一致及联动点赞根因：`CommentItem` 将单一 `_praiseCount`/`_opposeCount`/`_isPraised` 存在外层 `_CommentItemState` 中，`_getReplyComment` 递归渲染引用评论时 `_commentPraise` 未读取入参 `comment` 的计数与状态；
+   - 定位反对莫名高亮根因：原 UI 缺少 `Comment.isOppose` 字段，错误以 `_opposeCount > _praiseCount` 决定反对图标高亮；
+   - 抽离独立 `_CommentActionBar`（按 `ValueKey('comment_action_${targetComment.id}')` 隔离每条评论与引用评论的状态与计数），并在 `Comment` 模型补齐 `isOppose`（`is_oppose`）字段及 `copyWith`。
+2. **取消点赞、反对与取消反对同步闭环 (`lib/services/comment_service.dart`, `lib/models/comment.dart`)**：
+   - `SavedCommentCategory` 新增 `oppose('oppose', '我的反对')`，`harvestFromCommentList` 同步采集 `isOppose == '1'`；
+   - `CommentService` 提取 `_submitReaction` 统一处理 `/Comment/Main/praise` 与 `/Comment/Main/oppose`（`type=1` 启用、`type=0` 取消），成功时落库/墓碑删除 `SavedComments` 触发 `CloudOutbox` 云同步与 `notifyCommentChanged()`，并维护本会话 `CommentReactionOverride` 防止列表缓存回弹；
+   - `CommentPage`、`CommentReplyPage` 与 `QuestionCommentsPage` 均同步加载与透传 `initiallyPraised` / `initiallyOpposed` / `praisedIds` / `opposedIds`。
+3. **质量门禁**：
+   - `dart analyze lib/ test/`：0 issues；
+   - `flutter test --no-pub test/comment_features_test.dart`：12/12 PASS。
+
 ## 2026-11-27 考点还原/解析教材图片失效回退云端教材（完成）
 
 1. **PR #28 核心机制集成与问题定位**：

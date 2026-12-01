@@ -532,5 +532,256 @@ void main() {
       expect(find.textContaining('我的点赞'), findsNothing);
       expect(find.textContaining('我的评论'), findsNothing);
     });
+
+    test('praiseComment 与 opposeComment 支持取消操作并正确同步 SavedComments 与 CloudOutbox',
+        () async {
+      await testDb.execute('DELETE FROM SavedComments');
+      await testDb.execute('DELETE FROM CloudDeletedSavedComments');
+      await testDb.execute('DELETE FROM CloudOutbox');
+      SharedPreferences.setMockInitialValues({
+        'loggedin': true,
+        'user_id': '3734063',
+        'token': 'test_token',
+        'secret': 'test_secret',
+        'subjectId': '30401',
+        'identityId': '30401',
+      });
+
+      final q = Question(
+        id: '553522',
+        chapterId: '11001',
+        chapterParentId: '30401',
+        appId: '83',
+        userAnswer: '',
+      );
+      final c = Comment(
+        id: '27380258',
+        objId: '553522',
+        content: '测试评论',
+        praiseNum: '10',
+        opposeNum: '2',
+        floorNum: '1',
+        replies: '0',
+        school: '测试医学院',
+        ctime: '2026-12-01',
+        avatar: '',
+        nickname: 'tester',
+        imgs: '',
+        cimgs: '',
+        imgWatermark: '',
+        parentId: '0',
+        reply: const [],
+      );
+
+      final calls = <(String, String, String)>[];
+      await http.runWithClient(
+        () async {
+          await CommentService.instance.praiseComment(comment: c, question: q);
+          expect(
+            await CommentService.instance.getLocalPraisedCommentIds(q.id),
+            contains(c.id),
+          );
+
+          await CommentService.instance.praiseComment(
+            comment: c,
+            question: q,
+            cancel: true,
+          );
+          expect(
+            await CommentService.instance.getLocalPraisedCommentIds(q.id),
+            isNot(contains(c.id)),
+          );
+
+          await CommentService.instance.opposeComment(comment: c, question: q);
+          expect(
+            await CommentService.instance.getLocalOpposedCommentIds(q.id),
+            contains(c.id),
+          );
+          // 反对不会污染「我的点赞」
+          expect(
+            await CommentService.instance.getAllSavedComments(
+              category: SavedCommentCategory.praise,
+            ),
+            isEmpty,
+          );
+
+          await CommentService.instance.opposeComment(
+            comment: c,
+            question: q,
+            cancel: true,
+          );
+          expect(
+            await CommentService.instance.getLocalOpposedCommentIds(q.id),
+            isNot(contains(c.id)),
+          );
+        },
+        () => MockClient((req) async {
+          final body = Uri.splitQueryString(req.body);
+          calls.add((req.url.path, body['id'] ?? '', body['type'] ?? ''));
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({'code': '200', 'message': '成功', 'data': {}}),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+
+      expect(calls, [
+        ('/index.php/Comment/Main/praise', '27380258', '1'),
+        ('/index.php/Comment/Main/praise', '27380258', '0'),
+        ('/index.php/Comment/Main/oppose', '27380258', '1'),
+        ('/index.php/Comment/Main/oppose', '27380258', '0'),
+      ]);
+
+      final outbox = await CloudOutbox.snapshot(testDb, 'user_d1_1');
+      final deleteKinds = outbox
+          .where((r) => r['kind'] == 'saved_comment_delete')
+          .map((r) => r['entity_id'])
+          .toSet();
+      expect(deleteKinds, containsAll(['praise_27380258', 'oppose_27380258']));
+    });
+
+    testWidgets('递归引用评论各自独立显示赞踩数与操作，且不因反对数大于赞数误高亮反对图标', (tester) async {
+      await tester.runAsync(() async {
+        await testDb.execute('DELETE FROM SavedComments');
+        await testDb.execute('DELETE FROM CloudDeletedSavedComments');
+      });
+      SharedPreferences.setMockInitialValues({
+        'loggedin': true,
+        'user_id': '3734063',
+        'token': 'test_token',
+        'secret': 'test_secret',
+        'subjectId': '30401',
+        'identityId': '30401',
+      });
+
+      final q = Question(
+        id: '553522',
+        chapterId: '11001',
+        chapterParentId: '30401',
+        appId: '83',
+        userAnswer: '',
+      );
+      final quotedChild = Comment(
+        id: 'child_101',
+        objId: '553522',
+        content: '被引用的子评论',
+        praiseNum: '5',
+        opposeNum: '9', // 反对数 > 点赞数，但 isOppose == '0'，不应高亮
+        floorNum: '1',
+        replies: '0',
+        school: '学院A',
+        ctime: '2026-12-01',
+        avatar: '',
+        nickname: '用户A',
+        imgs: '',
+        cimgs: '',
+        imgWatermark: '',
+        parentId: '0',
+        isPraise: '0',
+        isOppose: '0',
+        reply: const [],
+      );
+      final outerParent = Comment(
+        id: 'parent_202',
+        objId: '553522',
+        content: '外层主评论',
+        praiseNum: '12',
+        opposeNum: '3',
+        floorNum: '2',
+        replies: '0',
+        school: '学院B',
+        ctime: '2026-12-01',
+        avatar: '',
+        nickname: '用户B',
+        imgs: '',
+        cimgs: '',
+        imgWatermark: '',
+        parentId: 'child_101',
+        isPraise: '0',
+        isOppose: '0',
+        reply: [quotedChild],
+      );
+
+      final calls = <(String, String, String)>[];
+
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: CommentItem(comment: outerParent, question: q),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          // 父评论与子评论分别显示各自独立的赞踩数
+          expect(find.text('12'), findsOneWidget);
+          expect(find.text('3'), findsOneWidget);
+          expect(find.text('5'), findsOneWidget);
+          expect(find.text('9'), findsOneWidget);
+
+          // 两条均未反对，不应出现实心 thumb_down
+          expect(find.byIcon(Icons.thumb_down), findsNothing);
+          expect(find.byIcon(Icons.thumb_down_outlined), findsNWidgets(2));
+
+          Future<void> waitForFinder(Finder finder) async {
+            for (var i = 0; i < 100 && finder.evaluate().isEmpty; i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 10)),
+              );
+              await tester.pump();
+            }
+          }
+
+          // 点击子评论的点赞数 '5'
+          await tester.tap(find.text('5'));
+          await waitForFinder(find.text('6'));
+
+          expect(find.text('6'), findsOneWidget);
+          expect(find.text('12'), findsOneWidget); // 父评论不变
+          expect(calls.last, ('/index.php/Comment/Main/praise', 'child_101', '1'));
+
+          // 再次点击子评论点赞数 '6' 取消点赞
+          await tester.tap(find.text('6'));
+          await waitForFinder(find.text('5'));
+
+          expect(find.text('5'), findsOneWidget);
+          expect(calls.last, ('/index.php/Comment/Main/praise', 'child_101', '0'));
+
+          // 点击父评论的反对数 '3'
+          await tester.tap(find.text('3'));
+          await waitForFinder(find.text('4'));
+
+          expect(find.text('4'), findsOneWidget);
+          expect(find.byIcon(Icons.thumb_down), findsOneWidget);
+          expect(calls.last, ('/index.php/Comment/Main/oppose', 'parent_202', '1'));
+
+          // 再次点击父评论的反对数 '4' 取消反对
+          await tester.tap(find.text('4'));
+          await waitForFinder(find.text('3'));
+
+          expect(find.text('3'), findsOneWidget);
+          expect(find.byIcon(Icons.thumb_down), findsNothing);
+          expect(calls.last, ('/index.php/Comment/Main/oppose', 'parent_202', '0'));
+        },
+        () => MockClient((req) async {
+          final body = Uri.splitQueryString(req.body);
+          calls.add((req.url.path, body['id'] ?? '', body['type'] ?? ''));
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({'code': '200', 'message': '成功', 'data': {}}),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+    });
   });
 }

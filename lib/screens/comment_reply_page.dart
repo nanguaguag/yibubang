@@ -3,6 +3,7 @@ import 'package:yibubang/common/ykb_encrypt.dart';
 import '../models/question.dart';
 import '../models/comment.dart';
 import '../common/request.dart';
+import '../services/comment_service.dart';
 
 import 'comment_page.dart';
 
@@ -24,6 +25,8 @@ class _CommentReplyPageState extends State<CommentReplyPage> {
   final ScrollController _controller = ScrollController();
   bool? _loggedIn;
   final List<Comment> _replies = [];
+  Set<String> _praisedIds = {};
+  Set<String> _opposedIds = {};
   int _page = 0;
   bool _hasMore = true;
   bool _loading = false;
@@ -32,6 +35,9 @@ class _CommentReplyPageState extends State<CommentReplyPage> {
   void initState() {
     super.initState();
     _controller.addListener(_onScroll);
+    CommentService.instance.commentSyncEventNotifier
+        .addListener(_refreshLocalReactionState);
+    _refreshLocalReactionState();
     _checkLogin();
   }
 
@@ -39,7 +45,24 @@ class _CommentReplyPageState extends State<CommentReplyPage> {
   void dispose() {
     _controller.removeListener(_onScroll);
     _controller.dispose();
+    CommentService.instance.commentSyncEventNotifier
+        .removeListener(_refreshLocalReactionState);
     super.dispose();
+  }
+
+  Future<void> _refreshLocalReactionState() async {
+    try {
+      final praisedIds = await CommentService.instance
+          .getLocalPraisedCommentIds(widget.question.id);
+      final opposedIds = await CommentService.instance
+          .getLocalOpposedCommentIds(widget.question.id);
+      if (mounted) {
+        setState(() {
+          _praisedIds = praisedIds;
+          _opposedIds = opposedIds;
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _checkLogin() async {
@@ -124,6 +147,12 @@ class _CommentReplyPageState extends State<CommentReplyPage> {
         CommentItem(
           comment: widget.comment,
           question: widget.question,
+          initiallyPraised: widget.comment.isPraise == '1' ||
+              _praisedIds.contains(widget.comment.id),
+          initiallyOpposed: widget.comment.isOppose == '1' ||
+              _opposedIds.contains(widget.comment.id),
+          praisedIds: _praisedIds,
+          opposedIds: _opposedIds,
         ),
         if (_replies.isEmpty && !_loading)
           const Padding(
@@ -131,7 +160,16 @@ class _CommentReplyPageState extends State<CommentReplyPage> {
             child: Center(child: Text('暂无回复')),
           ),
         ..._replies.map(
-          (c) => CommentItem(comment: c, question: widget.question),
+          (c) => CommentItem(
+            comment: c,
+            question: widget.question,
+            initiallyPraised:
+                c.isPraise == '1' || _praisedIds.contains(c.id),
+            initiallyOpposed:
+                c.isOppose == '1' || _opposedIds.contains(c.id),
+            praisedIds: _praisedIds,
+            opposedIds: _opposedIds,
+          ),
         ),
         if (_loading)
           const Padding(

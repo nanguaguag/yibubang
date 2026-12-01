@@ -129,6 +129,7 @@ class _CommentSortTabViewState extends State<_CommentSortTabView>
   final ScrollController _scrollController = ScrollController();
   final List<Comment> _comments = [];
   Set<String> _praisedIds = {};
+  Set<String> _opposedIds = {};
   int _page = 0;
   String _breakPoint = '';
   bool _hasMore = true;
@@ -161,8 +162,15 @@ class _CommentSortTabViewState extends State<_CommentSortTabView>
     final ids = await CommentService.instance.getLocalPraisedCommentIds(
       widget.question.id,
     );
+    final opposedIds =
+        await CommentService.instance.getLocalOpposedCommentIds(
+      widget.question.id,
+    );
     if (mounted) {
-      setState(() => _praisedIds = ids);
+      setState(() {
+        _praisedIds = ids;
+        _opposedIds = opposedIds;
+      });
     }
   }
 
@@ -296,6 +304,9 @@ class _CommentSortTabViewState extends State<_CommentSortTabView>
             comment: c,
             question: widget.question,
             initiallyPraised: c.isPraise == '1' || _praisedIds.contains(c.id),
+            initiallyOpposed: c.isOppose == '1' || _opposedIds.contains(c.id),
+            praisedIds: _praisedIds,
+            opposedIds: _opposedIds,
           );
         },
       ),

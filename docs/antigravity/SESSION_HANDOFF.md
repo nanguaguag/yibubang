@@ -1,6 +1,22 @@
 # 跨会话交接
 
-## 最新交接：2026-11-27 基于 PR #28 完成考点还原/解析云端教材回退
+## 最新交接：2026-12-01 评论递归赞踩隔离、反对高亮修复及取消点赞/反对/取消反对同步闭环
+
+- **用户授权与操作目标**：
+  1. 排查并修复递归评论中所有评论点赞数相同、点赞一条其余跟着变化的问题；
+  2. 排查并修复评论回复页中未反对过的回复莫名显示反对高亮的问题；
+  3. 接入取消点赞（`/Comment/Main/praise` `type=0`）、反对（`/Comment/Main/oppose` `type=1`）与取消反对（`/Comment/Main/oppose` `type=0`）并对齐已有同步设施。
+- **完成项**：
+  1. **[模型补齐 (`lib/models/comment.dart`)]**：`Comment` 新增 `isOppose`（解析 `is_oppose`）与 `copyWith`；`SavedCommentCategory` 新增 `oppose('oppose', '我的反对')`，`SavedComment.toComment()` 映射 `isOppose`。
+  2. **[同步服务闭环 (`lib/services/comment_service.dart`)]**：提取 `_submitReaction` 统一处理 `praiseComment` / `opposeComment`（含 `cancel: true` 的 `type=0`），成功时分别通过 `saveComment`（`SavedComments` + `CloudOutbox`）和 `deleteSavedComment`（`CloudDeletedSavedComments` 墓碑 + `CloudOutbox`）同步并触发 `notifyCommentChanged()`，同时新增 `CommentReactionOverride` 内存覆盖防止列表缓存回弹及 `getLocalOpposedCommentIds`。
+  3. **[UI 状态隔离与高亮修复 (`lib/screens/comment_page.dart`, `lib/screens/comment_reply_page.dart`, `lib/screens/question_comments_page.dart`)]**：将赞/踩/回复栏拆分为独立的 `_CommentActionBar`（以 `comment.id` 为 Key），消除递归评论共享外层状态的问题；移除错误的 `_opposeCount > _praiseCount` 高亮条件，改为严格依据 `_isOpposed`（来自 `isOppose == '1'` 与本地/会话同步状态）。
+- **质量门禁验证**：
+  - `dart analyze lib/ test/`：**No issues found!**
+  - `flutter test --no-pub test/comment_features_test.dart`：**12/12 PASS**（含新增取消点赞/反对/取消反对同步与递归评论 UI 独立交互回归测试）。
+- **未完成项 / 下一次第一步**：
+  - 改动保留在本地工作区（未自动 `git commit`），待用户真机验证后按需提交。
+
+## 前次交接：2026-11-27 基于 PR #28 完成考点还原/解析云端教材回退
 
 - **用户授权与操作目标**：
   1. 排查 `id=1236056`（P29）与 `id=1473582`（P13）图片加载差异原因；

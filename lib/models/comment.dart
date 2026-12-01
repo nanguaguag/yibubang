@@ -43,6 +43,7 @@ class Comment {
   final String imgWatermark;
   final String parentId;
   final String isPraise;
+  final String isOppose;
   final String isAuthor;
   final List<Comment> reply;
 
@@ -65,9 +66,58 @@ class Comment {
     required this.imgWatermark,
     required this.parentId,
     this.isPraise = '0',
+    this.isOppose = '0',
     this.isAuthor = '0',
     required this.reply,
   });
+
+  Comment copyWith({
+    String? id,
+    String? objId,
+    String? userId,
+    String? content,
+    String? praiseNum,
+    String? opposeNum,
+    String? floorNum,
+    String? replies,
+    String? school,
+    String? ctime,
+    int? ctimeTimestamp,
+    String? avatar,
+    String? nickname,
+    String? imgs,
+    String? cimgs,
+    String? imgWatermark,
+    String? parentId,
+    String? isPraise,
+    String? isOppose,
+    String? isAuthor,
+    List<Comment>? reply,
+  }) {
+    return Comment(
+      id: id ?? this.id,
+      objId: objId ?? this.objId,
+      userId: userId ?? this.userId,
+      content: content ?? this.content,
+      praiseNum: praiseNum ?? this.praiseNum,
+      opposeNum: opposeNum ?? this.opposeNum,
+      floorNum: floorNum ?? this.floorNum,
+      replies: replies ?? this.replies,
+      school: school ?? this.school,
+      ctime: ctime ?? this.ctime,
+      ctimeTimestamp: ctimeTimestamp ?? this.ctimeTimestamp,
+      avatar: avatar ?? this.avatar,
+      nickname: nickname ?? this.nickname,
+      imgs: imgs ?? this.imgs,
+      cimgs: cimgs ?? this.cimgs,
+      imgWatermark: imgWatermark ?? this.imgWatermark,
+      parentId: parentId ?? this.parentId,
+      isPraise: isPraise ?? this.isPraise,
+      isOppose: isOppose ?? this.isOppose,
+      isAuthor: isAuthor ?? this.isAuthor,
+      reply: reply ?? this.reply,
+    );
+  }
 
   factory Comment.fromJson(Map<String, dynamic> json) {
     var replyList = <Comment>[];
@@ -102,6 +152,7 @@ class Comment {
       imgWatermark: json['img_watermark']?.toString() ?? '',
       parentId: json['parent_id']?.toString() ?? '0',
       isPraise: json['is_praise']?.toString() ?? '0',
+      isOppose: json['is_oppose']?.toString() ?? '0',
       isAuthor: json['is_author']?.toString() ?? '0',
       reply: replyList,
     );
@@ -126,6 +177,7 @@ class Comment {
         'img_watermark': imgWatermark,
         'parent_id': parentId,
         'is_praise': isPraise,
+        'is_oppose': isOppose,
         'is_author': isAuthor,
         'reply': reply.map((e) => e.toJson()).toList(),
       };
@@ -137,7 +189,10 @@ enum SavedCommentCategory {
   praise('praise', '我的点赞'),
 
   /// 我发表的评论 (func=mycomment)
-  myComment('my_comment', '我的评论');
+  myComment('my_comment', '我的评论'),
+
+  /// 我反对的评论
+  oppose('oppose', '我的反对');
 
   final String value;
   final String label;
@@ -145,6 +200,7 @@ enum SavedCommentCategory {
 
   static SavedCommentCategory fromValue(String? val) {
     if (val == 'my_comment') return SavedCommentCategory.myComment;
+    if (val == 'oppose') return SavedCommentCategory.oppose;
     return SavedCommentCategory.praise;
   }
 }
@@ -251,6 +307,7 @@ class SavedComment {
       imgWatermark: imgWatermark,
       parentId: replyList.isNotEmpty ? replyList.first.id : '0',
       isPraise: category == SavedCommentCategory.praise.value ? '1' : '0',
+      isOppose: category == SavedCommentCategory.oppose.value ? '1' : '0',
       isAuthor: category == SavedCommentCategory.myComment.value ? '1' : '0',
       reply: replyList,
     );

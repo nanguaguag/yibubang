@@ -189,6 +189,7 @@ class _CommentPageState extends State<CommentPage>
   List<SavedComment> _myPraised = [];
   List<SavedComment> _myComments = [];
   Set<String> _praisedIds = {};
+  Set<String> _opposedIds = {};
   int _page = 0; // 已加载页数
   bool _latestHasMore = true;
   bool _hotHasMore = true;
@@ -217,6 +218,7 @@ class _CommentPageState extends State<CommentPage>
       _myPraised = [];
       _myComments = [];
       _praisedIds = {};
+      _opposedIds = {};
       _page = 0;
       _latestHasMore = true;
       _hotHasMore = true;
@@ -248,11 +250,15 @@ class _CommentPageState extends State<CommentPage>
         widget.question.id,
         category: SavedCommentCategory.myComment,
       );
+      final opposedIds = await CommentService.instance.getLocalOpposedCommentIds(
+        widget.question.id,
+      );
       if (mounted) {
         setState(() {
           _myPraised = praised;
           _myComments = mine;
           _praisedIds = praised.map((e) => e.commentId).toSet();
+          _opposedIds = opposedIds;
         });
       }
     } catch (_) {}
@@ -535,6 +541,9 @@ class _CommentPageState extends State<CommentPage>
               comment: c,
               question: widget.question,
               initiallyPraised: c.isPraise == '1' || _praisedIds.contains(c.id),
+              initiallyOpposed: c.isOppose == '1' || _opposedIds.contains(c.id),
+              praisedIds: _praisedIds,
+              opposedIds: _opposedIds,
             ),
           ),
           if (_loading)
@@ -563,187 +572,45 @@ class _CommentPageState extends State<CommentPage>
 }
 
 // 单个评论项
-class CommentItem extends StatefulWidget {
+class CommentItem extends StatelessWidget {
   final Comment comment;
   final Question question;
   final bool initiallyPraised;
+  final bool initiallyOpposed;
+  final Set<String> praisedIds;
+  final Set<String> opposedIds;
 
   const CommentItem({
     super.key,
     required this.comment,
     required this.question,
     this.initiallyPraised = false,
+    this.initiallyOpposed = false,
+    this.praisedIds = const {},
+    this.opposedIds = const {},
   });
 
-  @override
-  State<CommentItem> createState() => _CommentItemState();
-}
-
-class _CommentItemState extends State<CommentItem> {
-  late int _praiseCount;
-  late int _opposeCount;
-  bool _isPraised = false;
-  bool _isPraising = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _praiseCount = int.tryParse(widget.comment.praiseNum) ?? 0;
-    _opposeCount = int.tryParse(widget.comment.opposeNum) ?? 0;
-    _isPraised = widget.initiallyPraised || widget.comment.isPraise == '1';
-  }
-
-  @override
-  void didUpdateWidget(covariant CommentItem oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.comment.id != widget.comment.id ||
-        oldWidget.comment.praiseNum != widget.comment.praiseNum ||
-        oldWidget.initiallyPraised != widget.initiallyPraised) {
-      _praiseCount = int.tryParse(widget.comment.praiseNum) ?? 0;
-      _opposeCount = int.tryParse(widget.comment.opposeNum) ?? 0;
-      _isPraised = widget.initiallyPraised || widget.comment.isPraise == '1';
-    }
-  }
-
-  Future<void> _handlePraise() async {
-    if (_isPraising) return;
-
-    final prefs = await SharedPreferences.getInstance();
-    final loggedIn = prefs.getBool('loggedin') ?? false;
-    if (!loggedIn) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('请先登录后再点赞')));
-      return;
-    }
-
-    if (_isPraised) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('您已经点赞过该评论了')));
-      return;
-    }
-
-    setState(() => _isPraising = true);
-    try {
-      final resp = await CommentService.instance.praiseComment(
-        comment: widget.comment,
-        question: widget.question,
-      );
-
-      if (!mounted) return;
-      if (resp['code'] == '200' || resp['code'] == 200) {
-        setState(() {
-          _isPraised = true;
-          _praiseCount += 1;
-        });
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(resp['message']?.toString() ?? '点赞失败')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('点赞出错: $e')));
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isPraising = false);
-      }
-    }
-  }
-
-  Widget _gotoReplyBtn(
-    Comment comment,
-    Question question,
-    BuildContext context,
-  ) {
-    if (comment.replies != "0") {
-      return TextButton(
-        child: Text("${comment.replies}条回复"),
-        onPressed: () {
-          Navigator.push(
-            context,
-            adaptivePageRoute(
-              builder: (context) =>
-                  CommentReplyPage(comment: comment, question: question),
-            ),
-          );
-        },
-      );
-    }
-    return Container();
-  }
-
   Widget _commentPraise(
-    Comment comment,
+    Comment targetComment,
     Question question,
     BuildContext context,
   ) {
-    final bool hasPraised = _isPraised;
-    final Color praiseColor = hasPraised ? Colors.green : Colors.grey;
+    final bool isOuter = targetComment.id == comment.id;
+    final bool initPraised = isOuter
+        ? (initiallyPraised || targetComment.isPraise == '1')
+        : (targetComment.isPraise == '1' ||
+            praisedIds.contains(targetComment.id));
+    final bool initOpposed = isOuter
+        ? (initiallyOpposed || targetComment.isOppose == '1')
+        : (targetComment.isOppose == '1' ||
+            opposedIds.contains(targetComment.id));
 
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.end,
-      children: [
-        _gotoReplyBtn(comment, question, context),
-        InkWell(
-          onTap: _isPraising ? null : _handlePraise,
-          borderRadius: BorderRadius.circular(12),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  hasPraised ? Icons.thumb_up : Icons.thumb_up_outlined,
-                  size: 16,
-                  color: praiseColor,
-                ),
-                const SizedBox(width: 4.0),
-                Text(
-                  '$_praiseCount',
-                  style: TextStyle(
-                    color: praiseColor,
-                    fontWeight: hasPraised
-                        ? FontWeight.bold
-                        : FontWeight.normal,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(width: 8.0),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                _opposeCount > _praiseCount
-                    ? Icons.thumb_down
-                    : Icons.thumb_down_outlined,
-                size: 16,
-                color: _opposeCount > _praiseCount ? Colors.red : Colors.grey,
-              ),
-              const SizedBox(width: 4.0),
-              Text(
-                '$_opposeCount',
-                style: TextStyle(
-                  color: _opposeCount > _praiseCount
-                      ? Colors.redAccent
-                      : Colors.grey,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
+    return _CommentActionBar(
+      key: ValueKey('comment_action_${targetComment.id}'),
+      comment: targetComment,
+      question: question,
+      initiallyPraised: initPraised,
+      initiallyOpposed: initOpposed,
     );
   }
 
@@ -863,7 +730,7 @@ class _CommentItemState extends State<CommentItem> {
             ),
           ),
         // 点赞数显示
-        _commentPraise(comment, widget.question, context),
+        _commentPraise(comment, question, context),
       ],
     );
   }
@@ -894,12 +761,12 @@ class _CommentItemState extends State<CommentItem> {
                 Navigator.pop(ctx);
                 final saved = SavedComment.fromApiComment(
                   comment,
-                  questionId: widget.question.id,
+                  questionId: question.id,
                   category: SavedCommentCategory.praise.value,
                 );
                 await CommentService.instance.saveComment(
                   saved,
-                  question: widget.question,
+                  question: question,
                 );
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -924,8 +791,8 @@ class _CommentItemState extends State<CommentItem> {
                   );
                 }
                 final newNote = QuestionNote(
-                  id: 'local_${now}_${widget.question.id}',
-                  questionId: widget.question.id,
+                  id: 'local_${now}_${question.id}',
+                  questionId: question.id,
                   content: comment.content,
                   images: images,
                   timestamp: now,
@@ -933,7 +800,7 @@ class _CommentItemState extends State<CommentItem> {
                 );
                 await NoteService.instance.saveNote(
                   newNote,
-                  question: widget.question,
+                  question: question,
                 );
                 if (context.mounted) {
                   ScaffoldMessenger.of(
@@ -950,8 +817,8 @@ class _CommentItemState extends State<CommentItem> {
                 Map<String, String> resolved = const {};
                 try {
                   resolved = await DatabaseHelper.resolveSubjectAndChapter(
-                    subjectId: widget.question.chapterParentId,
-                    chapterId: widget.question.chapterId,
+                    subjectId: question.chapterParentId,
+                    chapterId: question.chapterId,
                   );
                 } catch (_) {}
                 final subject = resolved['subject'] ?? '';
@@ -966,12 +833,12 @@ class _CommentItemState extends State<CommentItem> {
 
                 FlashcardEditDialog.showAsBottomSheet(
                   context,
-                  initialFront: widget.question.title ?? '',
+                  initialFront: question.title ?? '',
                   initialBack: comment.content,
-                  questionId: widget.question.id,
+                  questionId: question.id,
                   initialTags: defaultTags,
-                  restoreText: widget.question.restore,
-                  explainText: widget.question.explain,
+                  restoreText: question.restore,
+                  explainText: question.explain,
                   dialogTitle: '💬 评论制作闪卡',
                 );
               },
@@ -989,13 +856,283 @@ class _CommentItemState extends State<CommentItem> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       margin: const EdgeInsets.all(8.0),
       child: InkWell(
-        onTap: () => _showOptions(context, widget.comment),
+        onTap: () => _showOptions(context, comment),
         borderRadius: BorderRadius.circular(16),
         child: Padding(
           padding: const EdgeInsets.all(8.0),
-          child: _commentContent(widget.comment, context),
+          child: _commentContent(comment, context),
         ),
       ),
+    );
+  }
+}
+
+/// 单条评论（含主评论与递归引用评论）各自独立的赞/踩/回复操作栏
+class _CommentActionBar extends StatefulWidget {
+  final Comment comment;
+  final Question question;
+  final bool initiallyPraised;
+  final bool initiallyOpposed;
+
+  const _CommentActionBar({
+    super.key,
+    required this.comment,
+    required this.question,
+    this.initiallyPraised = false,
+    this.initiallyOpposed = false,
+  });
+
+  @override
+  State<_CommentActionBar> createState() => _CommentActionBarState();
+}
+
+class _CommentActionBarState extends State<_CommentActionBar> {
+  late int _praiseCount;
+  late int _opposeCount;
+  bool _isPraised = false;
+  bool _isOpposed = false;
+  bool _isPraising = false;
+  bool _isOpposing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _initStateFromProps();
+    CommentService.instance.commentSyncEventNotifier.addListener(
+      _syncFromOverride,
+    );
+  }
+
+  @override
+  void dispose() {
+    CommentService.instance.commentSyncEventNotifier.removeListener(
+      _syncFromOverride,
+    );
+    super.dispose();
+  }
+
+  void _initStateFromProps() {
+    final override = CommentService.instance.getReactionOverride(
+      widget.comment.id,
+    );
+    _praiseCount =
+        override?.praiseCount ?? (int.tryParse(widget.comment.praiseNum) ?? 0);
+    _opposeCount =
+        override?.opposeCount ?? (int.tryParse(widget.comment.opposeNum) ?? 0);
+    _isPraised =
+        override?.isPraised ??
+        (widget.initiallyPraised || widget.comment.isPraise == '1');
+    _isOpposed =
+        override?.isOpposed ??
+        (widget.initiallyOpposed || widget.comment.isOppose == '1');
+  }
+
+  void _syncFromOverride() {
+    if (!mounted) return;
+    final override = CommentService.instance.getReactionOverride(
+      widget.comment.id,
+    );
+    if (override == null) return;
+    setState(() {
+      if (override.praiseCount != null) _praiseCount = override.praiseCount!;
+      if (override.opposeCount != null) _opposeCount = override.opposeCount!;
+      if (override.isPraised != null) _isPraised = override.isPraised!;
+      if (override.isOpposed != null) _isOpposed = override.isOpposed!;
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _CommentActionBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final override = CommentService.instance.getReactionOverride(
+      widget.comment.id,
+    );
+    if (oldWidget.comment.id != widget.comment.id ||
+        oldWidget.comment.praiseNum != widget.comment.praiseNum ||
+        oldWidget.comment.opposeNum != widget.comment.opposeNum) {
+      _initStateFromProps();
+    } else if (override != null) {
+      _syncFromOverride();
+    } else {
+      if (oldWidget.initiallyPraised != widget.initiallyPraised) {
+        _isPraised = widget.initiallyPraised || widget.comment.isPraise == '1';
+      }
+      if (oldWidget.initiallyOpposed != widget.initiallyOpposed) {
+        _isOpposed = widget.initiallyOpposed || widget.comment.isOppose == '1';
+      }
+    }
+  }
+
+  Future<void> _toggleReaction({required bool isPraise}) async {
+    if (isPraise ? _isPraising : _isOpposing) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final loggedIn = prefs.getBool('loggedin') ?? false;
+    if (!loggedIn) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请先登录后再操作')));
+      return;
+    }
+
+    final bool cancel = isPraise ? _isPraised : _isOpposed;
+    final String actionLabel = isPraise
+        ? (cancel ? '取消点赞' : '点赞')
+        : (cancel ? '取消反对' : '反对');
+
+    setState(() {
+      if (isPraise) {
+        _isPraising = true;
+      } else {
+        _isOpposing = true;
+      }
+    });
+
+    try {
+      final resp = isPraise
+          ? await CommentService.instance.praiseComment(
+              comment: widget.comment,
+              question: widget.question,
+              cancel: cancel,
+            )
+          : await CommentService.instance.opposeComment(
+              comment: widget.comment,
+              question: widget.question,
+              cancel: cancel,
+            );
+
+      if (!mounted) return;
+      if (resp['code'] == '200' || resp['code'] == 200) {
+        final override = CommentService.instance.getReactionOverride(
+          widget.comment.id,
+        );
+        setState(() {
+          if (isPraise) {
+            _isPraised = override?.isPraised ?? !cancel;
+            _praiseCount =
+                override?.praiseCount ??
+                (cancel
+                    ? (_praiseCount - 1).clamp(0, 1 << 30)
+                    : _praiseCount + 1);
+          } else {
+            _isOpposed = override?.isOpposed ?? !cancel;
+            _opposeCount =
+                override?.opposeCount ??
+                (cancel
+                    ? (_opposeCount - 1).clamp(0, 1 << 30)
+                    : _opposeCount + 1);
+          }
+        });
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(resp['message']?.toString() ?? '$actionLabel失败'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$actionLabel出错: $e')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          if (isPraise) {
+            _isPraising = false;
+          } else {
+            _isOpposing = false;
+          }
+        });
+      }
+    }
+  }
+
+  Widget _gotoReplyBtn(BuildContext context) {
+    if (widget.comment.replies != '0' && widget.comment.replies.isNotEmpty) {
+      return TextButton(
+        child: Text('${widget.comment.replies}条回复'),
+        onPressed: () {
+          Navigator.push(
+            context,
+            adaptivePageRoute(
+              builder: (context) => CommentReplyPage(
+                comment: widget.comment,
+                question: widget.question,
+              ),
+            ),
+          );
+        },
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Color praiseColor = _isPraised ? Colors.green : Colors.grey;
+    final Color opposeColor = _isOpposed ? Colors.red : Colors.grey;
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        _gotoReplyBtn(context),
+        InkWell(
+          onTap: _isPraising ? null : () => _toggleReaction(isPraise: true),
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _isPraised ? Icons.thumb_up : Icons.thumb_up_outlined,
+                  size: 16,
+                  color: praiseColor,
+                ),
+                const SizedBox(width: 4.0),
+                Text(
+                  '$_praiseCount',
+                  style: TextStyle(
+                    color: praiseColor,
+                    fontWeight:
+                        _isPraised ? FontWeight.bold : FontWeight.normal,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 8.0),
+        InkWell(
+          onTap: _isOpposing ? null : () => _toggleReaction(isPraise: false),
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _isOpposed ? Icons.thumb_down : Icons.thumb_down_outlined,
+                  size: 16,
+                  color: opposeColor,
+                ),
+                const SizedBox(width: 4.0),
+                Text(
+                  '$_opposeCount',
+                  style: TextStyle(
+                    color: _isOpposed ? Colors.redAccent : Colors.grey,
+                    fontWeight:
+                        _isOpposed ? FontWeight.bold : FontWeight.normal,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
