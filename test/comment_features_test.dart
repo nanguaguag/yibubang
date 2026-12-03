@@ -303,7 +303,10 @@ void main() {
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       setUp(() {
         messenger.setMockMethodCallHandler(pathProvider, (call) async {
-          if (call.method == 'getTemporaryDirectory') return testDir;
+          if (call.method == 'getTemporaryDirectory' ||
+              call.method == 'getApplicationSupportDirectory') {
+            return testDir;
+          }
           throw MissingPluginException(call.method);
         });
       });
@@ -322,6 +325,12 @@ void main() {
           await tester.pump(const Duration(milliseconds: 16));
         }
         expect(finder, present ? findsOneWidget : findsNothing);
+      }
+
+      Future<void> disposeImageView(WidgetTester tester) async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        // The image cache batches its cleanup after a ten-second delay.
+        await tester.pump(const Duration(seconds: 10));
       }
 
       void setViewport(WidgetTester tester) {
@@ -375,6 +384,7 @@ void main() {
         );
         expect(cards?.single.front, question.title);
         expect(cards?.single.back, expectedBack);
+        await disposeImageView(tester);
       });
 
       testWidgets('从本地归纳的评论带入同一图片', (tester) async {
@@ -415,7 +425,7 @@ void main() {
           expectedBack,
         );
 
-        await tester.pumpWidget(const SizedBox.shrink());
+        await disposeImageView(tester);
         await tester.runAsync(
           () => testDb.delete(
             'SavedComments',
