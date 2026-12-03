@@ -438,5 +438,37 @@ void main() {
       expect(rows.single['state'], 2);
       expect(rows.single['extra'], '{"algo":"fsrs"}');
     });
+
+    test('CloudOutbox.bind 重复调用不会将已 ACK 的笔记重新入队 (#36)', () async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await db.insert('Question', {'id': 'q_ack_note'});
+      await db.insert('Notes', {
+        'id': 'note_ack_1',
+        'question_id': 'q_ack_note',
+        'content': '已同步笔记',
+        'imgs': '[]',
+        'timestamp': now,
+        'updated_at': now,
+        'sync_status': 0,
+      });
+
+      var outbox = await CloudOutbox.snapshot(db, 'user_test_ext');
+      final noteSeqs = outbox
+          .where((r) => r['kind'] == 'note' && r['entity_id'] == 'note_ack_1')
+          .map((r) => r['seq'] as int)
+          .toList();
+      expect(noteSeqs, isNotEmpty);
+
+      // 模拟同步 ACK 后清理
+      await CloudOutbox.acknowledge(db, 'user_test_ext', noteSeqs, noteSeqs);
+      // 模拟重启再次 bind
+      await CloudOutbox.bind(db, 'user_test_ext');
+
+      outbox = await CloudOutbox.snapshot(db, 'user_test_ext');
+      expect(
+        outbox.any((r) => r['kind'] == 'note' && r['entity_id'] == 'note_ack_1'),
+        isFalse,
+      );
+    });
   });
 }

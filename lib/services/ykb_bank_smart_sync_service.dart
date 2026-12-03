@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -35,6 +36,8 @@ class YkbBankSmartSyncResult {
   final int requestsUsed;
   final int elapsedMs;
   final String? error;
+  final int? retryAfterMs;
+  final bool permanentStop;
 
   const YkbBankSmartSyncResult({
     this.installed = false,
@@ -50,6 +53,8 @@ class YkbBankSmartSyncResult {
     this.requestsUsed = 0,
     this.elapsedMs = 0,
     this.error,
+    this.retryAfterMs,
+    this.permanentStop = false,
   });
 
   bool get isSuccess => error == null;
@@ -208,11 +213,14 @@ class YkbBankSmartSyncService {
   /// [manual]：手动触发时忽略开关/自动退避，并允许多处理一些章节。
   /// [forceManifest]：忽略目录缓存，立即重新拉取远端章节目录。
   /// [maxChapters]：本次最多处理多少章（默认自动 8，手动 12）。
+  /// [deferInstallIfMore]：后台静默分批时为 true，若仍有剩余章节则将本批增量
+  /// 追加至持久化暂存库而暂缓整库替换，待最后一批或手动同步时统一安装一次。
   Future<YkbBankSmartSyncResult> run({
     QuestionBank? bank,
     bool manual = false,
     bool forceManifest = false,
     int? maxChapters,
+    bool deferInstallIfMore = false,
     void Function(BankProgress)? onProgress,
   }) async {
     _recordDebug('${manual ? '手动' : '自动'}开始${bank == null ? '' : ' · ${bank.name}'}');
@@ -221,6 +229,7 @@ class YkbBankSmartSyncService {
       manual: manual,
       forceManifest: forceManifest,
       maxChapters: maxChapters,
+      deferInstallIfMore: deferInstallIfMore,
       onProgress: (value) {
         final stage = value.stage.startsWith('同步失败：') ? '同步失败' : value.stage;
         _recordDebug([
@@ -248,6 +257,7 @@ class YkbBankSmartSyncService {
     bool manual = false,
     bool forceManifest = false,
     int? maxChapters,
+    bool deferInstallIfMore = false,
     void Function(BankProgress)? onProgress,
   }) async {
     if (_running) {
@@ -258,25 +268,38 @@ class YkbBankSmartSyncService {
     final sw = Stopwatch()..start();
     Directory? stagingDir;
     var stagingPath = '';
+    var keepDeferredStaging = false;
     String? stateBankId;
 
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!(prefs.getBool('loggedin') ?? false)) {
-        return const YkbBankSmartSyncResult(error: '未登录医考帮');
+        return const YkbBankSmartSyncResult(
+          error: '未登录医考帮',
+          permanentStop: true,
+        );
       }
       if (!manual && !await isEnabled()) {
-        return const YkbBankSmartSyncResult(error: '智能同步已关闭');
+        return const YkbBankSmartSyncResult(
+          error: '智能同步已关闭',
+          permanentStop: true,
+        );
       }
 
       final resolvedBank = bank ?? await _activeBank();
       if (resolvedBank == null || !resolvedBank.isInstalled) {
-        return const YkbBankSmartSyncResult(error: '当前题库未安装');
+        return const YkbBankSmartSyncResult(
+          error: '当前题库未安装',
+          permanentStop: true,
+        );
       }
       final subjectId = subjectScope(prefs, resolvedBank.bankId);
       final completeTreeBank = await _usesCompleteTree(resolvedBank);
       if (subjectId != null && completeTreeBank) {
-        return const YkbBankSmartSyncResult(error: '当前题库来源只支持整库同步，请调整同步范围');
+        return const YkbBankSmartSyncResult(
+          error: '当前题库来源只支持整库同步，请调整同步范围',
+          permanentStop: true,
+        );
       }
       final scopeKey = subjectId == null ? null : jsonEncode({'subject_id': subjectId});
       final userDb = await UserDBHelper().database;
@@ -305,6 +328,7 @@ class YkbBankSmartSyncService {
           return YkbBankSmartSyncResult(
             error: '退避中，${((nextRetry - nowMs) / 60000).ceil()} 分钟后重试',
             elapsedMs: sw.elapsedMilliseconds,
+            retryAfterMs: nextRetry - nowMs,
           );
         }
       }
@@ -506,7 +530,11 @@ class YkbBankSmartSyncService {
           failed.add(rc);
           continue;
         }
-        final remoteHash = _chapterHash(questions, rc, resolvedBank.identityId);
+        final remoteHash = await _chapterHashAsync(
+          questions,
+          rc,
+          resolvedBank.identityId,
+        );
         final oldState = chapterStates[rc.id];
         if (oldState != null &&
             (scope == null || oldState['local_subject_id'] == scope.id) &&
@@ -547,7 +575,82 @@ class YkbBankSmartSyncService {
         );
       }
 
+      final livePath = await _bankPath(resolvedBank);
+      stagingDir = Directory(p.dirname(livePath));
+      final deferredStagingPath = p.join(
+        stagingDir.path,
+        '${resolvedBank.bankId}.delta-pending.sqlite',
+      );
+      final deferredBaseHashPath = '$deferredStagingPath.basehash';
+      Future<bool> hasValidDeferredStaging() async {
+        final f = File(deferredStagingPath);
+        final h = File(deferredBaseHashPath);
+        if (!await f.exists() || !await h.exists()) return false;
+        try {
+          return (await h.readAsString()).trim() == resolvedBank.contentHash;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      Future<void> clearDeferredStaging() async {
+        for (final path in [deferredStagingPath, deferredBaseHashPath]) {
+          try {
+            final f = File(path);
+            if (await f.exists()) await f.delete();
+          } catch (_) {}
+        }
+      }
+
       if (fetched.isEmpty) {
+        final canFlushDeferred =
+            (!deferInstallIfMore || manual || remaining.isEmpty) &&
+            await hasValidDeferredStaging();
+        if (canFlushDeferred) {
+          final baseVersion =
+              RegExp(r'^\d+\.\d+\.\d+')
+                  .firstMatch(resolvedBank.version)
+                  ?.group(0) ??
+              '3.0.0';
+          final deltaVersion = '$baseVersion+delta.${nowMs ~/ 1000}';
+          final installed = await QuestionBankRepository().importFile(
+            deferredStagingPath,
+            expectedBankId: resolvedBank.bankId,
+            versionOverride: deltaVersion,
+            updateEnabled: false,
+          );
+          await clearDeferredStaging();
+          await _upsertChapterStates(userDb, [
+            ...chapterStateUpdates,
+            ...stateOnly,
+            ...restrictedStates,
+          ]);
+          await _saveBankState(userDb, resolvedBank.bankId, {
+            'manifest_hash': manifest?.hash ?? bankState['manifest_hash'],
+            'manifest_fetched_at': manifest != null ? nowMs : pendingAt,
+            'pending_json': _encodePending([...failed, ...remaining]),
+            'last_sync_at': nowMs,
+            'last_success_at': nowMs,
+            'next_retry_at': failed.isEmpty ? 0 : nowMs + _backoffMs(1),
+            'failure_count': failed.isEmpty ? 0 : 1,
+            'last_error': failed.isEmpty ? null : '${failed.length} 个章节待重试',
+            'last_bank_hash': installed.contentHash,
+            'installed_at': nowMs,
+          });
+          return YkbBankSmartSyncResult(
+            installed: true,
+            manifestChapters: manifest?.leaves.length ?? 0,
+            queuedChapters: pending.length,
+            processedChapters: stateOnly.length + restricted,
+            fetchedChapters: 0,
+            restrictedChapters: restricted,
+            remainingChapters: failed.length + remaining.length,
+            requestsUsed: _requestsUsed,
+            elapsedMs: sw.elapsedMilliseconds,
+            error: failed.isEmpty ? null : '${failed.length} 个章节待重试',
+            retryAfterMs: failed.isEmpty ? null : _backoffMs(1),
+          );
+        }
         await _upsertChapterStates(userDb, [
           ...chapterStateUpdates,
           ...stateOnly,
@@ -580,10 +683,11 @@ class YkbBankSmartSyncService {
           requestsUsed: _requestsUsed,
           elapsedMs: sw.elapsedMilliseconds,
           error: failed.isEmpty ? null : '${failed.length} 个章节待重试',
+          retryAfterMs: failed.isEmpty ? null : _backoffMs(1),
         );
       }
 
-      // 3) 复制当前题库 -> staging，事务内应用增量。
+      // 3) 复用或创建持久化暂存库，事务内应用本批增量。
       onProgress?.call(BankProgress(stage: '写入暂存题库', completed: batch.length,
         total: batch.length, questions: fetchedQuestions, expectedQuestions: expectedQuestions));
       final baseVersion =
@@ -592,13 +696,13 @@ class YkbBankSmartSyncService {
           ).firstMatch(resolvedBank.version)?.group(0) ??
           '3.0.0';
       final deltaVersion = '$baseVersion+delta.${nowMs ~/ 1000}';
-      final livePath = await _bankPath(resolvedBank);
-      stagingDir = Directory(p.dirname(livePath));
-      stagingPath = p.join(
-        stagingDir.path,
-        '${resolvedBank.bankId}.delta-$nowMs.sqlite',
-      );
-      await File(livePath).copy(stagingPath);
+      final reusingDeferred = await hasValidDeferredStaging();
+      stagingPath = deferredStagingPath;
+      if (!reusingDeferred) {
+        await clearDeferredStaging();
+        await File(livePath).copy(stagingPath);
+        await File(deferredBaseHashPath).writeAsString(resolvedBank.contentHash);
+      }
       final apply = await _applyToStaging(
         stagingPath: stagingPath,
         bankId: resolvedBank.bankId,
@@ -608,19 +712,80 @@ class YkbBankSmartSyncService {
         version: deltaVersion,
       );
 
-      // 4) 校验 + 原子替换。importFile 内部会做 SHA-256、备份和 rename。
+      final shouldDeferInstall =
+          deferInstallIfMore && !manual && remaining.isNotEmpty;
+      if (shouldDeferInstall) {
+        keepDeferredStaging = true;
+        await _mergeRemoteCutStatesToUserDb(userDb, fetched, nowMs);
+        for (final item in fetched) {
+          chapterStateUpdates.add(
+            _chapterStateRow(
+              resolvedBank.bankId,
+              item.rc,
+              item.remoteHash,
+              item.mapping.localChapterId,
+              item.mapping.localSubjectId,
+              item.mapping.localTitle,
+              item.mapping.method,
+              item.extraCount,
+              nowMs,
+            ),
+          );
+        }
+        chapterStateUpdates.addAll(stateOnly);
+        chapterStateUpdates.addAll(restrictedStates);
+        await _upsertChapterStates(userDb, chapterStateUpdates);
+        await _saveBankState(userDb, resolvedBank.bankId, {
+          'manifest_hash': manifest?.hash ?? bankState['manifest_hash'],
+          'manifest_fetched_at': manifest != null ? nowMs : pendingAt,
+          'pending_json': _encodePending([...failed, ...remaining]),
+          'last_sync_at': nowMs,
+          'last_success_at': nowMs,
+          'next_retry_at': failed.isEmpty ? 0 : nowMs + _backoffMs(1),
+          'failure_count': failed.isEmpty ? 0 : 1,
+          'last_error': failed.isEmpty ? null : '${failed.length} 个章节待重试',
+        });
+        debugPrint(
+          '[ykb-smart-sync] 本批已写入暂存库（合并待安装）新增=${apply.added} 更新=${apply.updated} '
+          '剩余=${failed.length + remaining.length} 请求=$_requestsUsed',
+        );
+        return YkbBankSmartSyncResult(
+          installed: false,
+          manifestChapters: manifest?.leaves.length ?? 0,
+          queuedChapters: pending.length,
+          processedChapters: fetched.length + stateOnly.length + restricted,
+          fetchedChapters: fetched.length,
+          restrictedChapters: restricted,
+          addedQuestions: apply.added,
+          updatedQuestions: apply.updated,
+          extraLocalQuestions: apply.extra,
+          remainingChapters: failed.length + remaining.length,
+          requestsUsed: _requestsUsed,
+          elapsedMs: sw.elapsedMilliseconds,
+          error: failed.isEmpty ? null : '${failed.length} 个章节待重试',
+          retryAfterMs: failed.isEmpty ? null : _backoffMs(1),
+        );
+      }
+
+      // 4) 校验 + 原子替换。importFile 内部会做后台 Isolate SHA-256、备份和 rename。
       onProgress?.call(BankProgress(stage: '校验与安装', completed: batch.length,
         total: batch.length, questions: fetchedQuestions, expectedQuestions: expectedQuestions));
+      // 单批直接安装时仅增量刷新受影响章节投影；跨多批合并安装时走完整刷新确保覆盖全部暂存章节。
+      final affectedChapterIds = reusingDeferred
+          ? null
+          : fetched
+              .map((item) => item.mapping.localChapterId)
+              .where((id) => id.isNotEmpty)
+              .toSet();
       // 同步后的题库不再跟随旧的远端 3.0.0 包更新，避免覆盖官方 API 增量。
       final installed = await QuestionBankRepository().importFile(
         stagingPath,
         expectedBankId: resolvedBank.bankId,
         versionOverride: deltaVersion,
         updateEnabled: false,
+        affectedChapterIds: affectedChapterIds,
       );
-      try {
-        if (await File(stagingPath).exists()) await File(stagingPath).delete();
-      } catch (_) {}
+      await clearDeferredStaging();
 
       // 5) 成功后才写章节状态，避免失败时把未落库的章节标记为已同步。
       await _mergeRemoteCutStatesToUserDb(userDb, fetched, nowMs);
@@ -688,10 +853,15 @@ class YkbBankSmartSyncService {
       debugPrint('[ykb-smart-sync] 失败: $e');
       debugPrint('$stack');
       try {
-        if (stagingPath.isNotEmpty && await File(stagingPath).exists()) {
+        if (!keepDeferredStaging &&
+            stagingPath.isNotEmpty &&
+            await File(stagingPath).exists()) {
           await File(stagingPath).delete();
+          final bh = File('$stagingPath.basehash');
+          if (await bh.exists()) await bh.delete();
         }
       } catch (_) {}
+      int? backoffMs;
       try {
         final prefs = await SharedPreferences.getInstance();
         if (prefs.getBool('loggedin') ?? false) {
@@ -702,10 +872,11 @@ class YkbBankSmartSyncService {
             final state = await _loadBankState(userDb, bankId);
             final failures =
                 ((state['failure_count'] as num?)?.toInt() ?? 0) + 1;
+            backoffMs = _backoffMs(failures);
             await _saveBankState(userDb, bankId, {
               'failure_count': failures,
               'next_retry_at':
-                  DateTime.now().millisecondsSinceEpoch + _backoffMs(failures),
+                  DateTime.now().millisecondsSinceEpoch + backoffMs,
               'last_error': e.toString(),
               'last_sync_at': DateTime.now().millisecondsSinceEpoch,
             });
@@ -716,6 +887,7 @@ class YkbBankSmartSyncService {
         error: e.toString(),
         requestsUsed: _requestsUsed,
         elapsedMs: sw.elapsedMilliseconds,
+        retryAfterMs: backoffMs,
       );
     } finally {
       _running = false;
@@ -1607,35 +1779,24 @@ class YkbBankSmartSyncService {
     return minutes * 60 * 1000;
   }
 
-  String _chapterHash(
+  Future<String> _chapterHashAsync(
     List<Map<String, dynamic>> questions,
     _RemoteChapter rc,
     String bankIdentityId,
   ) {
-    final lines = <String>[];
-    for (final q in questions) {
-      final row = YkbBankSyncService.questionRow(q, bankIdentityId, {
-        'id': rc.id,
-        'parentId': rc.subjectId,
-      });
-      lines.add('${q['id']}|${_rowHash(row)}');
+    if (questions.length < 20) {
+      return Future.value(
+        _computeChapterHashPure(questions, rc.id, rc.subjectId, bankIdentityId),
+      );
     }
-    lines.sort();
-    return _sha256('${rc.id}\n${lines.join('\n')}');
+    final rcId = rc.id;
+    final subjectId = rc.subjectId;
+    return Isolate.run(
+      () => _computeChapterHashPure(questions, rcId, subjectId, bankIdentityId),
+    );
   }
 
-  String _rowHash(Map<String, dynamic> row) {
-    // 只比较题目内容；章节归属、身份归属和账号状态由同步映射/用户库单独维护。
-    const excluded = {
-      'cut_question',
-      'user_answer',
-      'chapter_id',
-      'chapter_parent_id',
-      'identity_id',
-    };
-    final keys = row.keys.where((k) => !excluded.contains(k)).toList()..sort();
-    return _sha256(keys.map((k) => '$k=${row[k] ?? ''}').join('\n'));
-  }
+  String _rowHash(Map<String, dynamic> row) => _rowHashPure(row);
 
   String _sha256(String value) => sha256.convert(utf8.encode(value)).toString();
 
@@ -1852,4 +2013,36 @@ String _normStatic(String title) {
   t = t.replaceAll(RegExp(r'第[一二三四五六七八九十百千万零〇0-9０-９]+[章节部分篇讲]'), '');
   t = t.replaceAll(RegExp(r'[\s\-—_、，,。.：:；;（）()【】\[\]《》<>]'), '');
   return t;
+}
+
+String _computeChapterHashPure(
+  List<Map<String, dynamic>> questions,
+  String rcId,
+  String subjectId,
+  String bankIdentityId,
+) {
+  final lines = <String>[];
+  for (final q in questions) {
+    final row = YkbBankSyncService.questionRow(q, bankIdentityId, {
+      'id': rcId,
+      'parentId': subjectId,
+    });
+    lines.add('${q['id']}|${_rowHashPure(row)}');
+  }
+  lines.sort();
+  return sha256.convert(utf8.encode('$rcId\n${lines.join('\n')}')).toString();
+}
+
+String _rowHashPure(Map<String, dynamic> row) {
+  const excluded = {
+    'cut_question',
+    'user_answer',
+    'chapter_id',
+    'chapter_parent_id',
+    'identity_id',
+  };
+  final keys = row.keys.where((k) => !excluded.contains(k)).toList()..sort();
+  return sha256
+      .convert(utf8.encode(keys.map((k) => '$k=${row[k] ?? ''}').join('\n')))
+      .toString();
 }

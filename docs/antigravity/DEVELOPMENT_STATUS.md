@@ -1,5 +1,20 @@
 # 当前开发状态
 
+## 2026-12-03 Issue #37 / #38 / #39 缺陷修复与首页快捷继续学习（完成）
+
+1. **Issue #37：前后端彻底对齐 `SpacedReviewItem` / `ReviewPlans` 表结构并部署线上 Worker (`backend/schema.sql`, `backend/src/sync_v2.ts`, `backend/test/sync_v2_extensions_test.mjs`, `lib/db/cloud_outbox.dart`, `test/cloud_outbox_extensions_test.dart`)**：
+   - 根因：后端 `sync_spaced_items` 原先凭空多建 `step`/`difficulty`/`stability`/`updated_at` 且缺少 `interval`/`ease_factor`/`last_rating`，并把 `item_type` 用 `Number()` 强转成 `0` 破坏了闪卡类型；`sync_review_plans` 缺少 `target_type`/`identity_id`/`subject_id`/`is_active`；
+   - 修复：在 `backend/schema.sql` 与 `backend/src/sync_v2.ts` 对齐客户端真实生产表结构，增加运行时幂等 `ALTER TABLE` 迁移（无损升级线上存量 D1）、`normalizeSpacedItemType` 规范化、精确下发客户端列（不再下发 `step` 等 4 列，同时造福未升级老客户端）；客户端保留 `PRAGMA table_info` 防御性列过滤并增加闪卡 `item_type` 自愈逻辑；已提交 `c46b8d0`、`21afde0` 并完成 `wrangler deploy` 上线（Version `f8d16a05-7142-4397-a197-0d85feb0e6a2`）。
+2. **Issue #38：评论一键制作闪卡自动带入评论图片 (`lib/models/comment.dart`, `lib/screens/comment_page.dart`, `lib/screens/my_saved_comments_page.dart`, `test/comment_features_test.dart`)**：
+   - 新增 `buildCommentFlashcardBack` 与 `Comment.flashcardBackContent` / `SavedComment.flashcardBackContent`，将 `imgWatermark`（及 `imgs` 兜底）以 `![评论图片](url)` 自动附带到闪卡背面 Markdown 内容中；已提交 `ff3ef2a`。
+3. **Issue #39：macOS 首页快捷键 1-4 切页、按 3 自动聚焦 AI 输入框、AI 提交快捷键可配置与空格键一键继续上次学习 (`lib/widgets/navigation_shortcuts.dart`, `lib/screens/home_page.dart`, `lib/screens/ai_search_page.dart`, `lib/common/shortcut_config.dart`, `lib/screens/shortcut_settings_page.dart`, `lib/screens/choosed_subjects_page.dart`, `lib/screens/question_detail_page.dart`, `test/navigation_shortcuts_test.dart`)**：
+   - `HomeTabShortcuts` 改为使用 `HardwareKeyboard.instance.addHandler`（配合 `ModalRoute.of(context)?.isCurrent == true` 与 `!isShortcutTextInputFocused()`），修复 macOS 因局部 `Focus` 节点失焦导致 1-4 切页失效，且切换主标签时自动释放隐藏页输入框焦点；
+   - 新增 `_aiSearchFocusSignal`，按 `3` 切入 AI 搜索页后自动将焦点转到输入框；
+   - `ShortcutAction` 新增 `aiSearchSubmit`（默认 `Shift + Enter`）与 `resumeLastStudy`（默认 `Space`），接入「设置 - 快捷键」并提取共享 `resumeLastStudyQuestion` 供首页空格键一键继续上次学习；已分两笔提交关联 `#39`。
+4. **合并 PR #40 与 PR #41 (`b81fa93`, `ba8698a`)**：
+   - 合并 PR #40：保留本地 `flashcardBackContent`（含 `imgs` 兜底），吸收 PR 的 `Uri.tryParse` 校验、`<url>` 尖括号目标、`FlashcardEditDialog` 原题关联提示 `Flexible` 换行修复及完整测试；
+   - 合并 PR #41：冲突优先保留本地 `Shift + Enter`（可配置）及 macOS `HardwareKeyboard` 修复，吸收 PR 的 README 文档说明与 `home_startup_tabs_test.dart` 端到端测试，并借此修复 `AiSearchPage` 首次挂载时 `ai.loading == true` 禁用输入框导致按 `3` 后延迟聚焦失效的边界问题（`_pendingFocusRequest`）。
+
 ## 2026-12-01 评论递归赞踩隔离、反对高亮修复及取消点赞/反对/取消反对同步闭环（完成）
 
 1. **递归评论赞踩状态隔离与反对高亮 Bug 修复 (`lib/screens/comment_page.dart`, `lib/screens/comment_reply_page.dart`, `lib/screens/question_comments_page.dart`, `lib/models/comment.dart`)**：

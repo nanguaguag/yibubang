@@ -68,4 +68,48 @@ class QuestionProjection {
       'source_stamp': stamp,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
+
+  /// 仅增量刷新受影响章节的投影关系（用于只增不删的题库增量同步），
+  /// 若当前题库尚未建立投影则自动回退至全量 [refresh]。
+  static Future<bool> refreshChapters(
+    DatabaseExecutor tx,
+    String bankId,
+    String alias,
+    String stamp,
+    Set<String> chapterIds,
+  ) async {
+    if (chapterIds.isEmpty) {
+      await refresh(tx, bankId, alias, stamp);
+      return false;
+    }
+    final hasExisting = await tx.rawQuery(
+      'SELECT 1 FROM QuestionRelations WHERE bank_id=? LIMIT 1',
+      [bankId],
+    );
+    if (hasExisting.isEmpty) {
+      await refresh(tx, bankId, alias, stamp);
+      return false;
+    }
+    final list = chapterIds.toList();
+    const chunkSize = 400;
+    for (var i = 0; i < list.length; i += chunkSize) {
+      final chunk = list.sublist(
+        i,
+        i + chunkSize > list.length ? list.length : i + chunkSize,
+      );
+      final ph = List.filled(chunk.length, '?').join(',');
+      await tx.rawInsert(
+        '''INSERT OR IGNORE INTO QuestionRelations
+        SELECT ?,question_id,identity_id,subject_id,chapter_id
+        FROM $alias.IdentityQuestion
+        WHERE chapter_id IN ($ph)''',
+        [bankId, ...chunk],
+      );
+    }
+    await tx.insert('QuestionProjectionState', {
+      'bank_id': bankId,
+      'source_stamp': stamp,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    return true;
+  }
 }

@@ -142,7 +142,9 @@ Future<void> _checkAuthThenPull() async {
   }
 }
 
-/// 静默执行一批题库智能增量同步；未完成时定时续传。
+Timer? _silentSmartSyncTimer;
+
+/// 静默执行一批题库智能增量同步；未完成时按实际剩余/退避时长续传。
 Future<void> _silentBankSmartSync() async {
   try {
     final prefs = await SharedPreferences.getInstance();
@@ -152,10 +154,27 @@ Future<void> _silentBankSmartSync() async {
     }
     // 启动/续传之间加随机间隔，避免首屏和做题记录拉取同时打网络。
     await Future.delayed(Duration(seconds: 15 + Random().nextInt(20)));
-    final result = await YkbBankSmartSyncService.instance.run();
+    // 应用切入后台时暂停静默续传，避免后台争抢资源或被系统强杀
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+      return;
+    }
+    final result = await YkbBankSmartSyncService.instance.run(
+      deferInstallIfMore: true,
+    );
     debugPrint('[ykb-smart-sync] ${result.summary}');
-    if (result.remainingChapters > 0 || !result.isSuccess) {
-      Timer(const Duration(minutes: 4), () {
+    if (result.permanentStop) return;
+    Duration? nextDelay;
+    if (result.retryAfterMs != null && result.retryAfterMs! > 0) {
+      // 尊重退避时长，不再每 4 分钟无效轮询唤醒
+      final ms = max(result.retryAfterMs!, const Duration(minutes: 4).inMilliseconds);
+      nextDelay = Duration(milliseconds: ms);
+    } else if (result.isSuccess && result.remainingChapters > 0) {
+      nextDelay = const Duration(minutes: 4);
+    }
+    if (nextDelay != null) {
+      _silentSmartSyncTimer?.cancel();
+      _silentSmartSyncTimer = Timer(nextDelay, () {
         unawaited(_silentBankSmartSync());
       });
     }

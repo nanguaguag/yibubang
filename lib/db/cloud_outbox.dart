@@ -212,6 +212,9 @@ class CloudOutbox {
     await db.execute(
       'CREATE TABLE IF NOT EXISTS CloudDeletedSavedComments(id TEXT PRIMARY KEY)',
     );
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS CloudOutboxBackfill(owner TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(owner, kind))',
+    );
     for (final event in ['INSERT', 'UPDATE']) {
       await db.execute(
         '''CREATE TRIGGER IF NOT EXISTS cloud_saved_comment_${event.toLowerCase()}
@@ -250,19 +253,40 @@ class CloudOutbox {
       where: 'owner=?',
       whereArgs: [owner],
     );
-    // 增量补齐本地已有但尚未进入过 Outbox 的笔记与归纳评论（兼容老版本已绑定账号升级后首次同步）
-    await tx.rawInsert(
-      '''INSERT INTO CloudOutbox(owner, kind, entity_id, updated_at)
-      SELECT ?, 'note', id, updated_at FROM Notes n
-      WHERE NOT EXISTS (SELECT 1 FROM CloudOutbox o WHERE o.owner=? AND o.kind='note' AND o.entity_id=n.id)''',
-      [owner, owner],
-    );
-    await tx.rawInsert(
-      '''INSERT INTO CloudOutbox(owner, kind, entity_id, updated_at)
-      SELECT ?, 'saved_comment', id, updated_at FROM SavedComments sc
-      WHERE NOT EXISTS (SELECT 1 FROM CloudOutbox o WHERE o.owner=? AND o.kind='saved_comment' AND o.entity_id=sc.id)''',
-      [owner, owner],
-    );
+    // 一次性增量补齐本地已有但尚未进入过 Outbox 的笔记与归纳评论（兼容老版本已绑定账号升级后首次同步），
+    // 通过 CloudOutboxBackfill 记录已回填标记，避免每次重启重复将已 ACK 的记录重新入队。
+    final doneBackfills = (await tx.query(
+      'CloudOutboxBackfill',
+      columns: ['kind'],
+      where: 'owner=?',
+      whereArgs: [owner],
+    )).map((r) => r['kind']?.toString() ?? '').toSet();
+    if (!doneBackfills.contains('note')) {
+      await tx.rawInsert(
+        '''INSERT INTO CloudOutbox(owner, kind, entity_id, updated_at)
+        SELECT ?, 'note', id, updated_at FROM Notes n
+        WHERE NOT EXISTS (SELECT 1 FROM CloudOutbox o WHERE o.owner=? AND o.kind='note' AND o.entity_id=n.id)''',
+        [owner, owner],
+      );
+      await tx.insert(
+        'CloudOutboxBackfill',
+        {'owner': owner, 'kind': 'note'},
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+    if (!doneBackfills.contains('saved_comment')) {
+      await tx.rawInsert(
+        '''INSERT INTO CloudOutbox(owner, kind, entity_id, updated_at)
+        SELECT ?, 'saved_comment', id, updated_at FROM SavedComments sc
+        WHERE NOT EXISTS (SELECT 1 FROM CloudOutbox o WHERE o.owner=? AND o.kind='saved_comment' AND o.entity_id=sc.id)''',
+        [owner, owner],
+      );
+      await tx.insert(
+        'CloudOutboxBackfill',
+        {'owner': owner, 'kind': 'saved_comment'},
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
     if (known.isNotEmpty) return;
     final names = fields.keys.join(', ');
     await tx.rawInsert(

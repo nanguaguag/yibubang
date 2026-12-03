@@ -88,7 +88,7 @@ class _QuestionGridPageState extends State<QuestionGridPage> {
     _loadSettings();
     _jump2Question();
     _updatePrevNextChapters();
-    CloudSyncService.instance.addListener(_onCloudSyncUpdate);
+    CloudSyncService.instance.dataRevision.addListener(_onCloudSyncUpdate);
   }
 
   void _onCloudSyncUpdate() {
@@ -315,7 +315,7 @@ class _QuestionGridPageState extends State<QuestionGridPage> {
   @override
   void dispose() {
     _cancelDwellTimer();
-    CloudSyncService.instance.removeListener(_onCloudSyncUpdate);
+    CloudSyncService.instance.dataRevision.removeListener(_onCloudSyncUpdate);
     _switchBannerTimer?.cancel();
     _overscrollNotifier.dispose();
     _switchBannerNotifier.dispose();

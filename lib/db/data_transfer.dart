@@ -91,10 +91,13 @@ Future<void> ensureQuestionCountProjection(
 });
 
 /// 在调用方用户库事务内重算；题库已通过原生 ATTACH 关联且仅参与读取。
+/// 当传入 [affectedChapterIds] 且当前题库已存在投影时，仅增量刷新受影响章节与科目，
+/// 避免每次增量同步删除并全量重建整库数万条关系。
 Future<void> rebuildAttachedQuestionCount(
   DatabaseExecutor txn,
   String targetBankId, {
   required String alias,
+  Set<String>? affectedChapterIds,
 }) async {
   if (!RegExp(r'^[a-zA-Z_][a-zA-Z0-9_]*$').hasMatch(alias)) {
     throw ArgumentError.value(alias, 'alias');
@@ -102,12 +105,93 @@ Future<void> rebuildAttachedQuestionCount(
   final attached = await txn.rawQuery('PRAGMA database_list');
   final file =
       attached.firstWhere((row) => row['name'] == alias)['file'] as String;
-  await QuestionProjection.refresh(
-    txn,
-    targetBankId,
-    alias,
-    file.isEmpty ? 'memory' : await _projectionSourceStamp(file),
-  );
+  final stamp = file.isEmpty ? 'memory' : await _projectionSourceStamp(file);
+
+  if (affectedChapterIds != null && affectedChapterIds.isNotEmpty) {
+    final usedIncremental = await QuestionProjection.refreshChapters(
+      txn,
+      targetBankId,
+      alias,
+      stamp,
+      affectedChapterIds,
+    );
+    if (usedIncremental) {
+      final chapters = affectedChapterIds.toList();
+      final affectedSubjects = <String>{};
+      const chunkSize = 400;
+      for (var i = 0; i < chapters.length; i += chunkSize) {
+        final chunk = chapters.sublist(
+          i,
+          i + chunkSize > chapters.length ? chapters.length : i + chunkSize,
+        );
+        final ph = List.filled(chunk.length, '?').join(',');
+        final subjRows = await txn.rawQuery(
+          'SELECT DISTINCT subject_id FROM $alias.IdentityQuestion WHERE chapter_id IN ($ph)',
+          chunk,
+        );
+        for (final r in subjRows) {
+          final sid = r['subject_id']?.toString() ?? '';
+          if (sid.isNotEmpty) affectedSubjects.add(sid);
+        }
+        await txn.rawUpdate(
+          'UPDATE IdentityChapter SET correct = 0, incorrect = 0 WHERE bank_id = ? AND chapter_id IN ($ph)',
+          [targetBankId, ...chunk],
+        );
+        await txn.rawInsert(
+          '''
+          INSERT OR REPLACE INTO IdentityChapter
+            (bank_id, identity_id, subject_id, chapter_id, correct, incorrect)
+          SELECT ?, iq.identity_id, iq.subject_id, iq.chapter_id,
+            SUM(CASE WHEN uq.status = 1 THEN 1 ELSE 0 END),
+            SUM(CASE WHEN uq.status = 2 THEN 1 ELSE 0 END)
+          FROM Question AS uq
+          JOIN $alias.IdentityQuestion AS iq ON uq.id = iq.question_id
+          WHERE uq.status IN (1, 2) AND iq.chapter_id IN ($ph)
+          GROUP BY iq.identity_id, iq.subject_id, iq.chapter_id;
+          ''',
+          [targetBankId, ...chunk],
+        );
+      }
+      if (affectedSubjects.isNotEmpty) {
+        final subjects = affectedSubjects.toList();
+        for (var i = 0; i < subjects.length; i += chunkSize) {
+          final chunk = subjects.sublist(
+            i,
+            i + chunkSize > subjects.length ? subjects.length : i + chunkSize,
+          );
+          final ph = List.filled(chunk.length, '?').join(',');
+          await txn.rawUpdate(
+            'UPDATE IdentitySubject SET correct = 0, incorrect = 0 WHERE bank_id = ? AND subject_id IN ($ph)',
+            [targetBankId, ...chunk],
+          );
+          await txn.rawInsert(
+            '''
+            INSERT OR REPLACE INTO IdentitySubject
+              (bank_id, identity_id, subject_id, correct, incorrect, selected)
+            SELECT ?, sq.identity_id, sq.subject_id,
+              SUM(CASE WHEN sq.status = 1 THEN 1 ELSE 0 END),
+              SUM(CASE WHEN sq.status = 2 THEN 1 ELSE 0 END),
+              COALESCE((SELECT selected FROM IdentitySubject old
+                WHERE old.bank_id = ?
+                  AND old.identity_id = sq.identity_id
+                  AND old.subject_id = sq.subject_id), 0)
+            FROM (
+              SELECT DISTINCT iq.identity_id, iq.subject_id, uq.id, uq.status
+              FROM Question AS uq
+              JOIN $alias.IdentityQuestion AS iq ON uq.id = iq.question_id
+              WHERE uq.status IN (1, 2) AND iq.subject_id IN ($ph)
+            ) AS sq
+            GROUP BY sq.identity_id, sq.subject_id;
+            ''',
+            [targetBankId, targetBankId, ...chunk],
+          );
+        }
+      }
+      return;
+    }
+  } else {
+    await QuestionProjection.refresh(txn, targetBankId, alias, stamp);
+  }
   await txn.rawUpdate(
     'UPDATE IdentitySubject SET correct = 0, incorrect = 0 WHERE bank_id = ?',
     [targetBankId],

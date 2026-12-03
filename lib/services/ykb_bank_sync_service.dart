@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -145,7 +146,9 @@ class YkbBankSyncService {
       }
       final data = resp['data'];
       if (data is String) {
-        final decoded = YkbCrypto.decryptJson(data);
+        final decoded = data.length >= 4096
+            ? await Isolate.run(() => YkbCrypto.decryptJson(data))
+            : YkbCrypto.decryptJson(data);
         return YkbChapterFetchResult(
           code: code,
           message: message,

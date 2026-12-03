@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import '../db/user_database_coordinator.dart';
 
@@ -20,6 +21,13 @@ import '../services/question_bank_file_service.dart';
 
 typedef DownloadProgressCallback =
     void Function(int receivedBytes, int? totalBytes);
+
+Future<String> _computeFileSha256InIsolate(String path) {
+  return Isolate.run(() async {
+    final digest = await sha256.bind(File(path).openRead()).first;
+    return digest.toString();
+  });
+}
 
 class QuestionBankRepository {
   static const int supportedSchemaVersion = 1;
@@ -495,6 +503,7 @@ class QuestionBankRepository {
     BankRelease? upstream,
     VoidCallback? onInstallReady,
     Future<BankImportMode?> Function(QuestionBank existing)? onConflict,
+    Set<String>? affectedChapterIds,
   }) async {
     final source = File(sourcePath);
     if (!await source.exists()) throw const FormatException('选择的文件不存在');
@@ -531,10 +540,12 @@ class QuestionBankRepository {
           metadata['identity_id'] != expectedIdentityId) {
         throw const FormatException('下载题库的学科与订阅清单不一致');
       }
-      if (expectedSqliteHash != null &&
-          sha256.convert(await File(databasePath).readAsBytes()).toString() !=
-              expectedSqliteHash.toLowerCase()) {
-        throw const FormatException('SQLite SHA-256 与订阅清单不一致');
+      String? sourceHash;
+      if (expectedSqliteHash != null) {
+        sourceHash = await _computeFileSha256InIsolate(databasePath);
+        if (sourceHash != expectedSqliteHash.toLowerCase()) {
+          throw const FormatException('SQLite SHA-256 与订阅清单不一致');
+        }
       }
       final bankId = metadata['bank_id'] as String;
       // Reserve before awaiting the user choice; installations share a user DB
@@ -596,6 +607,8 @@ class QuestionBankRepository {
           historyAction: existing?.isInstalled == true ? '更新题库' : '创建/导入',
           addedCount: addedCount,
           upstream: upstream,
+          validatedSourceHash: sourceHash ?? await _computeFileSha256InIsolate(databasePath),
+          affectedChapterIds: affectedChapterIds,
         );
         return installed;
       } finally {
@@ -620,7 +633,9 @@ class QuestionBankRepository {
     required int addedCount,
     BankRelease? upstream,
     bool merged = false,
-  }) => UserDatabaseCoordinator.instance.run(() async {
+    String? validatedSourceHash,
+    Set<String>? affectedChapterIds,
+  }) async {
     final bankId = metadata['bank_id'] as String;
     if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(bankId)) {
       throw const FormatException('题库 bank_id 含有非法路径字符');
@@ -631,12 +646,36 @@ class QuestionBankRepository {
     final stagingPath = '$targetPath.staging';
     final backupPath = '$targetPath.bak';
     await Directory(directory).create(recursive: true);
-    await _databaseManager.closeBank(bankId);
-    await DatabaseHelper().close();
 
-    final sourceFile = File(sourcePath);
-    final bytes = await sourceFile.readAsBytes();
-    final hash = sha256.convert(bytes).toString();
+    // 在用户库全局临界区之外完成文件拷贝、流式 SHA-256（后台 Isolate）和校验，
+    // 避免阻塞前台读题、提交答案与交卷。
+    final staging = File(stagingPath);
+    late final String hash;
+    late final int fileSize;
+    try {
+      if (await staging.exists()) await staging.delete();
+      await File(sourcePath).copy(stagingPath);
+      fileSize = await staging.length();
+      hash = await _computeFileSha256InIsolate(stagingPath);
+      if (validatedSourceHash == null || hash != validatedSourceHash) {
+        final stagedValidation = await validatePath(
+          stagingPath,
+          expectedBankId: bankId,
+        );
+        if (!stagedValidation.isValid) {
+          if (await staging.exists()) await staging.delete();
+          throw FormatException(stagedValidation.message);
+        }
+      }
+    } catch (_) {
+      if (await staging.exists()) {
+        try {
+          await staging.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
+
     final configuredRemote = configuredRemoteBanks[bankId];
     final isOfficialContent =
         configuredRemote?['sqlite_sha256']?.toString() == hash;
@@ -654,126 +693,126 @@ class QuestionBankRepository {
     } else {
       resolvedVersion = metadata['version'] as String? ?? '1.0.0';
     }
-    final staging = File(stagingPath);
-    await staging.writeAsBytes(bytes, flush: true);
-    final stagedValidation = await validatePath(
-      stagingPath,
-      expectedBankId: bankId,
-    );
-    if (!stagedValidation.isValid) {
-      if (await staging.exists()) await staging.delete();
-      throw FormatException(stagedValidation.message);
-    }
 
-    final target = File(targetPath);
-    var hadBackup = false;
-    Database? attachedDb;
-    try {
-      if (await target.exists()) {
-        if (await File(backupPath).exists()) await File(backupPath).delete();
-        await target.rename(backupPath);
-        hadBackup = true;
-      }
-      await staging.rename(targetPath);
+    return UserDatabaseCoordinator.instance.run(() async {
+      await _databaseManager.closeBank(bankId);
+      await DatabaseHelper().close();
 
-      final userDb = await UserDBHelper().database;
-      await userDb.execute('ATTACH DATABASE ? AS install_bank', [targetPath]);
-      attachedDb = userDb;
-      final existing = await find(bankId);
-      final bank = QuestionBank(
-        bankId: bankId,
-        name:
-            metadata['name'] as String? ??
-            existing?.name ??
-            spec?.name ??
+      final target = File(targetPath);
+      var hadBackup = false;
+      Database? attachedDb;
+      try {
+        if (await target.exists()) {
+          if (await File(backupPath).exists()) await File(backupPath).delete();
+          await target.rename(backupPath);
+          hadBackup = true;
+        }
+        await staging.rename(targetPath);
+
+        final userDb = await UserDBHelper().database;
+        await userDb.execute('ATTACH DATABASE ? AS install_bank', [targetPath]);
+        attachedDb = userDb;
+        final existing = await find(bankId);
+        final bank = QuestionBank(
+          bankId: bankId,
+          name:
+              metadata['name'] as String? ??
+              existing?.name ??
+              spec?.name ??
+              bankId,
+          description: existing?.description ?? spec?.description ?? '',
+          version: resolvedVersion,
+          schemaVersion: (metadata['schema_version'] as num?)?.toInt() ?? 1,
+          localPath: targetPath,
+          contentHash: hash,
+          size: fileSize,
+          enabled: existing?.enabled ?? true,
+          builtIn: spec != null || (existing?.builtIn ?? false),
+          updateEnabled: resolvedUpdateEnabled,
+          installState: 'installed',
+          remoteUrl: existing?.remoteUrl,
+          identityId:
+              (metadata['identity_id'] as String?) ??
+              spec?.identityId ??
+              existing?.identityId ??
+              '',
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        );
+        await userDb.transaction((txn) async {
+          await txn.insert(
+            'QuestionBank',
+            bank.toMap(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+          final previous = await txn.query(
+            'BankContentState',
+            where: 'bank_id = ?',
+            whereArgs: [bankId],
+          );
+          final state = previous.isEmpty
+              ? BankContentState(
+                  bankId: bankId,
+                  installedHash: existing?.contentHash ?? '',
+                )
+              : BankContentState.fromMap(previous.single);
+          await txn.insert(
+            'BankContentState',
+            state.installed(hash, release: upstream, merged: merged).toMap(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+          await txn.insert('BankHistory', {
+            'id': generateSimpleId(),
+            'bank_id': bank.bankId,
+            'timestamp': DateTime.now().millisecondsSinceEpoch,
+            'action': historyAction,
+            'version': bank.version,
+            'added': addedCount,
+            'question_count': (metadata['question_count'] as num?)?.toInt() ?? 0,
+          });
+          // A full rebuild may move courses from the former root to their actual
+          // leaf identities. Preserve choices when the old ownership disappeared.
+          await txn.rawInsert(
+            '''
+            INSERT OR IGNORE INTO IdentitySubject
+              (bank_id, identity_id, subject_id, correct, incorrect, selected)
+            SELECT ?, x.identity_id, x.subject_id, 0, 0,
+              COALESCE((SELECT MAX(old.selected) FROM IdentitySubject old
+                WHERE old.bank_id = ? AND old.subject_id = x.subject_id
+                  AND NOT EXISTS (SELECT 1 FROM install_bank.IdentitySubject kept
+                    WHERE kept.identity_id = old.identity_id
+                      AND kept.subject_id = old.subject_id)), 0)
+            FROM install_bank.IdentitySubject x WHERE 1
+          ''',
+            [bankId, bankId],
+          );
+          await rebuildAttachedQuestionCount(
+            txn,
             bankId,
-        description: existing?.description ?? spec?.description ?? '',
-        version: resolvedVersion,
-        schemaVersion: (metadata['schema_version'] as num?)?.toInt() ?? 1,
-        localPath: targetPath,
-        contentHash: hash,
-        size: bytes.length,
-        enabled: existing?.enabled ?? true,
-        builtIn: spec != null || (existing?.builtIn ?? false),
-        updateEnabled: resolvedUpdateEnabled,
-        installState: 'installed',
-        remoteUrl: existing?.remoteUrl,
-        identityId:
-            (metadata['identity_id'] as String?) ??
-            spec?.identityId ??
-            existing?.identityId ??
-            '',
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-      );
-      await userDb.transaction((txn) async {
-        await txn.insert(
-          'QuestionBank',
-          bank.toMap(),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-        final previous = await txn.query(
-          'BankContentState',
-          where: 'bank_id = ?',
-          whereArgs: [bankId],
-        );
-        final state = previous.isEmpty
-            ? BankContentState(
-                bankId: bankId,
-                installedHash: existing?.contentHash ?? '',
-              )
-            : BankContentState.fromMap(previous.single);
-        await txn.insert(
-          'BankContentState',
-          state.installed(hash, release: upstream, merged: merged).toMap(),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-        await txn.insert('BankHistory', {
-          'id': generateSimpleId(),
-          'bank_id': bank.bankId,
-          'timestamp': DateTime.now().millisecondsSinceEpoch,
-          'action': historyAction,
-          'version': bank.version,
-          'added': addedCount,
-          'question_count': (metadata['question_count'] as num?)?.toInt() ?? 0,
+            alias: 'install_bank',
+            affectedChapterIds: affectedChapterIds,
+          );
         });
-        // A full rebuild may move courses from the former root to their actual
-        // leaf identities. Preserve choices when the old ownership disappeared.
-        await txn.rawInsert(
-          '''
-          INSERT OR IGNORE INTO IdentitySubject
-            (bank_id, identity_id, subject_id, correct, incorrect, selected)
-          SELECT ?, x.identity_id, x.subject_id, 0, 0,
-            COALESCE((SELECT MAX(old.selected) FROM IdentitySubject old
-              WHERE old.bank_id = ? AND old.subject_id = x.subject_id
-                AND NOT EXISTS (SELECT 1 FROM install_bank.IdentitySubject kept
-                  WHERE kept.identity_id = old.identity_id
-                    AND kept.subject_id = old.subject_id)), 0)
-          FROM install_bank.IdentitySubject x WHERE 1
-        ''',
-          [bankId, bankId],
-        );
-        await rebuildAttachedQuestionCount(txn, bankId, alias: 'install_bank');
-      });
-      return bank;
-    } catch (error) {
-      if (attachedDb != null) {
-        await attachedDb.execute('DETACH DATABASE install_bank');
-        attachedDb = null;
+        return bank;
+      } catch (error) {
+        if (attachedDb != null) {
+          await attachedDb.execute('DETACH DATABASE install_bank');
+          attachedDb = null;
+        }
+        // 目录记录写入失败或进程在替换阶段失败时，尽量恢复旧文件。
+        if (await target.exists()) await target.delete();
+        final backup = File(backupPath);
+        if (hadBackup && await backup.exists()) {
+          await backup.rename(targetPath);
+        }
+        if (await staging.exists()) await staging.delete();
+        rethrow;
+      } finally {
+        if (attachedDb != null) {
+          await attachedDb.execute('DETACH DATABASE install_bank');
+        }
       }
-      // 目录记录写入失败或进程在替换阶段失败时，尽量恢复旧文件。
-      if (await target.exists()) await target.delete();
-      final backup = File(backupPath);
-      if (hadBackup && await backup.exists()) {
-        await backup.rename(targetPath);
-      }
-      if (await staging.exists()) await staging.delete();
-      rethrow;
-    } finally {
-      if (attachedDb != null) {
-        await attachedDb.execute('DETACH DATABASE install_bank');
-      }
-    }
-  });
+    });
+  }
 
   Future<void> registerRemoteEntries(List<Map<String, dynamic>> entries) async {
     final userDb = await UserDBHelper().database;

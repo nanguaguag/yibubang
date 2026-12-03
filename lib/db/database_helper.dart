@@ -734,6 +734,7 @@ class UserDBHelper {
       'idx_question_updated': 'Question(updated_at)',
       'idx_activity_bank': 'Activities(bank_id)',
       'idx_activity_time_bank': 'Activities(bank_id,timestamp)',
+      'idx_activity_qid_title': 'Activities(question_id,title)',
       'idx_notes_question': 'Notes(question_id)',
     }.entries) {
       final table = entry.value.split('(').first;

@@ -1,6 +1,27 @@
 # 跨会话交接
 
-## 最新交接：2026-12-01 评论递归赞踩隔离、反对高亮修复及取消点赞/反对/取消反对同步闭环
+## 最新交接：2026-12-03 完成 Issue #37 / #38 / #39 修复并分项提交
+
+- **用户授权与操作目标**：
+  1. Issue #37：分析并修复 Android 同步做题记录失败（`table SpacedReviewItem has no column named step`）；
+  2. Issue #38：修复「评论一键添加闪卡」评论图片无法自动带入闪卡；
+  3. Issue #39：修复按 `3` 进入 AI 搜索不自动聚焦输入框、macOS 1/2/3/4 无法切页、AI 搜索默认提交快捷键 `Shift+Enter` 未接入「设置-快捷键」；
+  4. Issue #39：新增打开软件后在首页按空格键一键继续上次学习的题目；
+  5. 每修复一项后分别执行 Git commit 并关联对应 Issue。
+- **完成项与提交记录**：
+  1. `c46b8d0` (`Fixes #37`)：`CloudOutbox.mergePage` 写入 `SpacedReviewItem`、`CustomFlashcards`、`ReviewPlans` 前按 `PRAGMA table_info` 过滤掉本地表不存在的远端列，并新增生产 schema 回归测试（`test/cloud_outbox_extensions_test.dart`）。
+  2. `ff3ef2a` (`Fixes #38`)：`Comment` 与 `SavedComment` 新增 `flashcardBackContent`（`buildCommentFlashcardBack`），在评论页及我的点赞/评论页一键制作闪卡时自动附带 `![评论图片](url)` Markdown。
+  3. `50d911c` (`Refs #39`)：`HomeTabShortcuts` 改用 `HardwareKeyboard.instance.addHandler` 修复 macOS 切页失效；`HomePage` 切页释焦并通过 `_aiSearchFocusSignal` 触发 `AiSearchPage` 自动聚焦；新增 `ShortcutAction.aiSearchSubmit` 接入「设置-快捷键」。
+  4. `22db89b` (`Fixes #39`)：新增 `ShortcutAction.resumeLastStudy`（默认 `Space`），提取 `resumeLastStudyQuestion` 供首页按空格键一键打开上次学习的题目并支持在「设置-快捷键」中自定义。
+  5. `b81fa93` (`Merge PR #40`) & `ba8698a` (`Merge PR #41`)：保留本地修复（含 `Shift + Enter` 可配置快捷键与 macOS 切页修复），吸收 PR #40 的 `FlashcardEditDialog` 换行修复与 URL 校验/测试，吸收 PR #41 的文档更新与 `home_startup_tabs_test.dart` 端到端测试，并修复 `AiSearchPage` 首次加载 `ai.loading == true` 时的延迟聚焦（`_pendingFocusRequest`）。
+  6. `21afde0` (`Fixes #37`)：彻底对齐前后端 `SpacedReviewItem`（补齐 `interval`/`ease_factor`/`last_rating`，修复 `item_type` 强转，停止下发 `step`/`difficulty`/`stability`/`updated_at`）与 `ReviewPlans`（补齐 `target_type`/`identity_id`/`subject_id`/`is_active`），新增 D1 运行时幂等迁移与客户端历史闪卡 `item_type` 自愈，并已通过 `npx wrangler deploy` 部署至线上 Worker（Version ID `f8d16a05-7142-4397-a197-0d85feb0e6a2`）。
+- **质量门禁验证**：
+  - `dart analyze lib/ test/`：**No issues found!**
+  - 相关自动化测试全绿：`test/cloud_outbox_extensions_test.dart` + `test/cloud_outbox_test.dart`（16/16 PASS）、`test/comment_features_test.dart`（13/13 PASS）、`test/navigation_shortcuts_test.dart` + `test/shortcut_config_test.dart` + `test/shortcut_settings_test.dart` + `test/question_shortcuts_test.dart` + `test/ai_search_ui_test.dart`（全量 PASS）。
+- **未完成项 / 下一次第一步**：
+  - `docs/antigravity/DEVELOPMENT_STATUS.md` 与 `docs/antigravity/SESSION_HANDOFF.md` 保留在工作区（待用户检阅决定是否随代码一并 push）。
+
+## 前次交接：2026-12-01 评论递归赞踩隔离、反对高亮修复及取消点赞/反对/取消反对同步闭环
 
 - **用户授权与操作目标**：
   1. 排查并修复递归评论中所有评论点赞数相同、点赞一条其余跟着变化的问题；
