@@ -17,10 +17,12 @@ import 'package:yibubang/repositories/question_search_repository.dart';
 import 'package:yibubang/repositories/spaced_review_repository.dart';
 import 'package:yibubang/screens/about_page.dart';
 import 'package:yibubang/screens/comment_page.dart';
+import 'package:yibubang/screens/my_saved_comments_page.dart';
 import 'package:yibubang/screens/my_notes_page.dart';
 import 'package:yibubang/screens/user_questions_list_page.dart';
 import 'package:yibubang/services/comment_service.dart';
 import 'package:yibubang/widgets/flashcard_deck_dialog.dart';
+import 'package:yibubang/widgets/flashcard_edit_dialog.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -288,6 +290,126 @@ void main() {
       );
 
       expect(requestedTypes, ['', 'recommend', 'replies', 'newst']);
+    });
+
+    group('评论图片转闪卡', () {
+      const imageUrl = 'https://example.test/comment(1).png';
+      const content = '这是一条有配图的评论';
+      const expectedBack = '$content\n\n![评论图片](<$imageUrl>)';
+
+      Future<void> waitFor(
+        WidgetTester tester,
+        Finder finder, {
+        bool present = true,
+      }) async {
+        for (var i = 0; i < 100; i++) {
+          if (finder.evaluate().isNotEmpty == present) break;
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(finder, present ? findsOneWidget : findsNothing);
+      }
+
+      void setViewport(WidgetTester tester) {
+        tester.view.physicalSize = const Size(1000, 1200);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+      }
+
+      testWidgets('从原题评论创建并保存到卡片背面', (tester) async {
+        setViewport(tester);
+        final question = Question(
+          id: 'q_comment_image_flashcard',
+          title: '有配图评论的题目',
+          userAnswer: '',
+        );
+        final comment = Comment.fromJson({
+          'id': 'comment_image',
+          'content': content,
+          'img_watermark': imageUrl,
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: CommentItem(comment: comment, question: question),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text(content));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text('制作成闪卡'));
+        await tester.pump();
+
+        final editor = find.byType(FlashcardEditDialog);
+        await waitFor(tester, editor);
+        await tester.pump(const Duration(milliseconds: 400));
+        final dialog = tester.widget<FlashcardEditDialog>(editor);
+        expect(dialog.initialFront, question.title);
+        expect(dialog.initialBack, expectedBack);
+
+        final save = find.text('保存并入库');
+        await tester.ensureVisible(save);
+        await tester.tap(save);
+        await tester.pump();
+        await waitFor(tester, editor, present: false);
+        final cards = await tester.runAsync(
+          () => SpacedReviewRepository().getFlashcardsByQuestionId(question.id),
+        );
+        expect(cards?.single.front, question.title);
+        expect(cards?.single.back, expectedBack);
+      });
+
+      testWidgets('从本地归纳的评论带入同一图片', (tester) async {
+        setViewport(tester);
+        await tester.runAsync(() async {
+          await CommentService.instance.saveComment(
+            SavedComment(
+              id: 'my_comment_flashcard_image',
+              commentId: 'saved_comment_image',
+              questionId: 'q_saved_comment_image_flashcard',
+              category: SavedCommentCategory.myComment.value,
+              content: content,
+              imgWatermark: imageUrl,
+            ),
+          );
+        });
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: MySavedCommentsPage(category: SavedCommentCategory.myComment),
+          ),
+        );
+        final convert = find.ancestor(
+          of: find.text(content, findRichText: true),
+          matching: find.byType(Card),
+        );
+        await waitFor(tester, convert);
+        final button = find.descendant(of: convert, matching: find.text('制闪卡'));
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pump();
+
+        final editor = find.byType(FlashcardEditDialog);
+        await waitFor(tester, editor);
+        expect(
+          tester.widget<FlashcardEditDialog>(editor).initialBack,
+          expectedBack,
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => testDb.delete(
+            'SavedComments',
+            where: 'id = ?',
+            whereArgs: ['my_comment_flashcard_image'],
+          ),
+        );
+      });
     });
 
     testWidgets('闪卡详情 -> 编辑闪卡返回时仅返回一级回到闪卡详情页，不直接退回卡包页', (tester) async {

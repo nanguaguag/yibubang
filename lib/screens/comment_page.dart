@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yibubang/common/ykb_encrypt.dart';
 
 import '../common/adaptive_route.dart';
+import '../common/comment_flashcard.dart';
 import '../common/request.dart';
 import '../db/database_helper.dart';
 import '../models/comment.dart';
@@ -834,7 +835,10 @@ class CommentItem extends StatelessWidget {
                 FlashcardEditDialog.showAsBottomSheet(
                   context,
                   initialFront: question.title ?? '',
-                  initialBack: comment.content,
+                  initialBack: buildCommentFlashcardBack(
+                    content: comment.content,
+                    imageUrl: comment.imgWatermark,
+                  ),
                   questionId: question.id,
                   initialTags: defaultTags,
                   restoreText: question.restore,

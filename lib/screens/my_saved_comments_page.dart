@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../common/adaptive_route.dart';
+import '../common/comment_flashcard.dart';
 import '../common/platform_adaptive.dart';
 import '../common/question_navigation.dart';
 import '../db/database_helper.dart';
@@ -580,7 +581,10 @@ class _MySavedCommentsPageState extends State<MySavedCommentsPage> {
     await FlashcardEditDialog.showAsBottomSheet(
       context,
       initialFront: meta?.stem ?? '',
-      initialBack: item.content,
+      initialBack: buildCommentFlashcardBack(
+        content: item.content,
+        imageUrl: item.imgWatermark,
+      ),
       questionId: item.questionId,
       initialTags: defaultTags,
       restoreText: meta?.restore,
