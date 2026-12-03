@@ -1,13 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:yibubang/common/shortcut_config.dart';
 import 'package:yibubang/models/bottom_nav_config.dart';
 import 'package:yibubang/repositories/question_bank_repository.dart';
 import 'package:yibubang/screens/choosed_subjects_page.dart';
 import 'package:yibubang/screens/daily_plan_page.dart';
 import 'package:yibubang/screens/home_page.dart';
 import 'package:yibubang/screens/my_page.dart';
+import 'package:yibubang/screens/question_detail_page.dart';
 import 'package:yibubang/screens/statistics_page.dart';
 import 'support/startup_fixture.dart';
 
@@ -27,6 +31,8 @@ void main() {
   });
   setUp(() async {
     fixture = await StartupFixture.create();
+    await ShortcutConfig.load();
+    await ShortcutConfig.resetAll();
     // 仓库共享 Future 在真实时钟 Zone 初始化，避免跨部件 fake 时钟缓存。
     await QuestionBankRepository().initialize();
     BottomNavConfig.configNotifier.value = BottomNavConfig.getDefaultItems();
@@ -199,6 +205,76 @@ void main() {
       4,
     );
     expect(find.byType(MyPage), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('默认和自定义快捷键都打开 AI 搜索并聚焦；鼠标切换不抢焦点', (tester) async {
+    await mount(tester);
+    final field = find.byKey(const ValueKey('ai_input'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
+    await pumpUntil(
+      tester,
+      () =>
+          field.evaluate().isNotEmpty &&
+          tester.widget<TextField>(field).focusNode!.hasFocus,
+    );
+
+    final composerFocus = tester.widget<TextField>(field).focusNode!;
+    await select(tester, '我的课程');
+    expect(find.byType(ChoosedSubjectsPage), findsOneWidget);
+    expect(composerFocus.hasFocus, isFalse);
+
+    await select(tester, 'AI 搜索');
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
+
+    await tester.runAsync(
+      () => ShortcutConfig.assignBinding(
+        ShortcutAction.homeAiSearch,
+        const KeyBinding(LogicalKeyboardKey.f6),
+      ),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.f6);
+    await pumpUntil(
+      tester,
+      () => tester.widget<TextField>(field).focusNode!.hasFocus,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('首页 Space 恢复保存的题目，输入时不会跳转', (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('lastProgressBankId', 'fixture');
+    await prefs.setString('lastSubjectId', 's');
+    await prefs.setString('lastChapterId', 'c');
+    await prefs.setInt('lastQIndex', 0);
+    await mount(tester);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
+    final field = find.byKey(const ValueKey('ai_input'));
+    await pumpUntil(
+      tester,
+      () =>
+          field.evaluate().isNotEmpty &&
+          tester.widget<TextField>(field).focusNode!.hasFocus,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(find.byType(QuestionDetailPage), findsNothing);
+    expect(field, findsOneWidget);
+
+    await select(tester, '我的课程');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.space);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+    await pumpReady(tester, find.byType(QuestionDetailPage));
+    expect(
+      tester
+          .widget<QuestionDetailPage>(find.byType(QuestionDetailPage))
+          .questions
+          .single
+          .id,
+      'q',
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

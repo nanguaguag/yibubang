@@ -10,7 +10,7 @@ AI Search sits between Daily Plan and Statistics by default. It supports streame
 
 Settings→AI Search contains the built-in answer model, rephrasing, streaming, evidence count and textbook/question split. Defaults: rephrasing and streaming enabled, 12 evidence items split 8:4. Evidence count is configurable from 1–25. Each installation has 200 allowance units per Beijing calendar day: basic answers cost 1, rephrasing 2, and rephrasing plus streaming 3. These are app allowance rules, not Google's billing multipliers.
 
-Desktop shortcuts: Shift+Enter sends a question; Left/Right turns textbook pages. Generation requires connectivity; saved conversations and cached pages can be viewed offline. Medical facts, OCR symbols and formulas should be checked against source pages.
+On the home screen, press 3 (or the configured AI Search shortcut) to open AI Search and focus the composer; press Space to resume the last question. In AI Search, Enter inserts a newline and Shift+Enter sends by default (configurable in Settings→Shortcuts). In the textbook reader, Left/Right turns pages. Generation requires connectivity; saved conversations and cached pages can be viewed offline. Medical facts, OCR symbols and formulas should be checked against source pages.
 
 The backend uses Google Cloud Run and Discovery Engine's built-in Answer/streamAnswer. There is no separate Vertex model-token generation call. Promotion eligibility and actual bills remain unverified; see [costs](../ai-search/COSTS_AND_BUILTIN_MODELS.md), [retrieval limits](../ai-search/RETRIEVAL_LIMITS.md) and [AI operations](../ai-search/README.md).
 

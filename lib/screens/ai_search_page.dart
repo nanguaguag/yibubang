@@ -78,6 +78,7 @@ class _AiSearchPageState extends State<AiSearchPage>
   final focus = FocusNode();
   int? editing;
   bool openingCitation = false;
+  bool _pendingFocusRequest = false;
 
   static const _citationsCollapsedKey = 'ai_search_citations_collapsed';
   // 记录参考资料折叠状态（默认不折叠，支持持久化存储）
@@ -169,8 +170,15 @@ class _AiSearchPageState extends State<AiSearchPage>
   }
 
   void _requestInputFocus() {
+    _pendingFocusRequest = true;
+    _tryConsumePendingFocus();
+  }
+
+  void _tryConsumePendingFocus() {
+    if (!_pendingFocusRequest || !mounted || ai.loading) return;
+    _pendingFocusRequest = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && focus.canRequestFocus) {
+      if (mounted && !ai.loading && focus.canRequestFocus) {
         focus.requestFocus();
       }
     });
@@ -192,6 +200,7 @@ class _AiSearchPageState extends State<AiSearchPage>
   void _changed() {
     if (!mounted) return;
     setState(() {});
+    _tryConsumePendingFocus();
   }
 
   Duration get duration => MediaQuery.disableAnimationsOf(context)
