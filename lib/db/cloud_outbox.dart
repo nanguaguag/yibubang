@@ -458,6 +458,14 @@ class CloudOutbox {
     return cols;
   }
 
+  static String _normalizeSpacedItemType(Object? raw) {
+    if (raw == 'flashcard' || raw == 1 || raw == '1') return 'flashcard';
+    if (raw == 'note' || raw == 2 || raw == '2') return 'note';
+    if (raw == 'question' || raw == 0 || raw == '0') return 'question';
+    final s = raw?.toString().trim() ?? '';
+    return s.isNotEmpty ? s : 'question';
+  }
+
   static Future<Map<String, dynamic>> _filterToTableColumns(
     DatabaseExecutor db,
     String table,
@@ -552,6 +560,21 @@ class CloudOutbox {
         final item = Map<String, dynamic>.from(value as Map);
         final itemId = item['item_id']?.toString();
         if (itemId == null || itemId.isEmpty) continue;
+        var itemType = _normalizeSpacedItemType(item['item_type']);
+        // 自愈历史上旧后端把 'flashcard' 强转成 0 导致的 item_type 错乱
+        if (itemType == 'question') {
+          final fcHit = await tx.query(
+            'CustomFlashcards',
+            columns: ['id'],
+            where: 'id=?',
+            whereArgs: [itemId],
+            limit: 1,
+          );
+          if (fcHit.isNotEmpty) {
+            itemType = 'flashcard';
+          }
+        }
+        item['item_type'] = itemType;
         final sanitized = await _filterToTableColumns(
           tx,
           'SpacedReviewItem',

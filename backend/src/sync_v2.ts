@@ -8,6 +8,14 @@ interface MutationInput {
   payload: Record<string, any>;
 }
 
+function normalizeSpacedItemType(raw: unknown): string {
+  if (raw === 'flashcard' || raw === 1 || raw === '1') return 'flashcard';
+  if (raw === 'note' || raw === 2 || raw === '2') return 'note';
+  if (raw === 'question' || raw === 0 || raw === '0') return 'question';
+  if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim();
+  return 'question';
+}
+
 const ensuredDbs = new WeakSet<D1Database>();
 async function ensureNotesSchema(db: D1Database): Promise<void> {
   if (ensuredDbs.has(db)) return;
@@ -75,6 +83,42 @@ async function ensureNotesSchema(db: D1Database): Promise<void> {
       WHEN EXISTS(SELECT 1 FROM sync_deleted_saved_comments WHERE user_id=NEW.user_id AND id=NEW.id)
       BEGIN SELECT RAISE(IGNORE); END`).bind(),
   ]);
+  // 幂等补齐历史 D1 库中 sync_spaced_items 与 sync_review_plans 缺失的客户端真实列
+  const [spacedInfo, planInfo] = await Promise.all([
+    db.prepare('PRAGMA table_info(sync_spaced_items)').bind().all<{ name: string }>(),
+    db.prepare('PRAGMA table_info(sync_review_plans)').bind().all<{ name: string }>(),
+  ]);
+  const spacedCols = new Set(spacedInfo.results.map(r => r.name));
+  const planCols = new Set(planInfo.results.map(r => r.name));
+  const alterStatements: D1PreparedStatement[] = [];
+  if (spacedCols.size > 0) {
+    if (!spacedCols.has('interval')) {
+      alterStatements.push(db.prepare('ALTER TABLE sync_spaced_items ADD COLUMN interval INTEGER NOT NULL DEFAULT 0').bind());
+    }
+    if (!spacedCols.has('ease_factor')) {
+      alterStatements.push(db.prepare('ALTER TABLE sync_spaced_items ADD COLUMN ease_factor REAL NOT NULL DEFAULT 2.5').bind());
+    }
+    if (!spacedCols.has('last_rating')) {
+      alterStatements.push(db.prepare('ALTER TABLE sync_spaced_items ADD COLUMN last_rating INTEGER NOT NULL DEFAULT 0').bind());
+    }
+  }
+  if (planCols.size > 0) {
+    if (!planCols.has('target_type')) {
+      alterStatements.push(db.prepare("ALTER TABLE sync_review_plans ADD COLUMN target_type TEXT NOT NULL DEFAULT 'all'").bind());
+    }
+    if (!planCols.has('identity_id')) {
+      alterStatements.push(db.prepare('ALTER TABLE sync_review_plans ADD COLUMN identity_id TEXT').bind());
+    }
+    if (!planCols.has('subject_id')) {
+      alterStatements.push(db.prepare('ALTER TABLE sync_review_plans ADD COLUMN subject_id TEXT').bind());
+    }
+    if (!planCols.has('is_active')) {
+      alterStatements.push(db.prepare('ALTER TABLE sync_review_plans ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1').bind());
+    }
+  }
+  if (alterStatements.length > 0) {
+    await db.batch(alterStatements);
+  }
   ensuredDbs.add(db);
 }
 
@@ -333,12 +377,28 @@ export async function pushMutations(db: D1Database, user: string, device: string
         const params: unknown[] = [];
         for (const m of slice) {
           const q = m.payload;
-          params.push(user, m.id, q.plan_id ?? '', Number(q.item_type) || 0, Number(q.state) || 0, Number(q.step) || 0, Number(q.reps) || 0, Number(q.lapses) || 0, Number(q.difficulty) || 0, Number(q.stability) || 0, Number(q.due_date) || 0, Number(q.last_review_at) || 0, q.extra ?? null, Number(q.updated_at) || now);
+          const easeFactor = Number(q.ease_factor);
+          params.push(
+            user,
+            m.id,
+            normalizeSpacedItemType(q.item_type),
+            q.plan_id ?? null,
+            Number(q.state) || 0,
+            Number(q.reps) || 0,
+            Number(q.lapses) || 0,
+            Number(q.interval) || 0,
+            Number.isFinite(easeFactor) && easeFactor > 0 ? easeFactor : 2.5,
+            Number(q.due_date) || 0,
+            Number(q.last_review_at) || 0,
+            Number(q.last_rating) || 0,
+            q.extra ?? null,
+            Number(q.updated_at) || Number(q.last_review_at) || now,
+          );
         }
         statements.push(
           db.prepare(
-            `INSERT INTO sync_spaced_items(user_id,item_id,plan_id,item_type,state,step,reps,lapses,difficulty,stability,due_date,last_review_at,extra,updated_at) VALUES ${placeholders} ` +
-            `ON CONFLICT(user_id,item_id) DO UPDATE SET plan_id=excluded.plan_id, item_type=excluded.item_type, state=excluded.state, step=excluded.step, reps=excluded.reps, lapses=excluded.lapses, difficulty=excluded.difficulty, stability=excluded.stability, due_date=excluded.due_date, last_review_at=excluded.last_review_at, extra=excluded.extra, updated_at=excluded.updated_at ` +
+            `INSERT INTO sync_spaced_items(user_id,item_id,item_type,plan_id,state,reps,lapses,interval,ease_factor,due_date,last_review_at,last_rating,extra,updated_at) VALUES ${placeholders} ` +
+            `ON CONFLICT(user_id,item_id) DO UPDATE SET item_type=excluded.item_type, plan_id=excluded.plan_id, state=excluded.state, reps=excluded.reps, lapses=excluded.lapses, interval=excluded.interval, ease_factor=excluded.ease_factor, due_date=excluded.due_date, last_review_at=excluded.last_review_at, last_rating=excluded.last_rating, extra=excluded.extra, updated_at=excluded.updated_at ` +
             `WHERE sync_spaced_items.updated_at <= excluded.updated_at`
           ).bind(...params)
         );
@@ -353,19 +413,34 @@ export async function pushMutations(db: D1Database, user: string, device: string
         group.push(freshMutations[idx].mutation);
         idx++;
       }
-      // 10 个参数/行 -> 9 行一组 = 90 参数 <= 100
-      for (let g = 0; g < group.length; g += 9) {
-        const slice = group.slice(g, g + 9);
-        const placeholders = slice.map(() => '(?,?,?,?,?,?,?,?,?,?)').join(',');
+      // 14 个参数/行 -> 6 行一组 = 84 参数 <= 100
+      for (let g = 0; g < group.length; g += 6) {
+        const slice = group.slice(g, g + 6);
+        const placeholders = slice.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',');
         const params: unknown[] = [];
         for (const m of slice) {
           const q = m.payload;
-          params.push(user, m.id, q.name ?? '', q.bank_id ?? null, Number(q.daily_new_target) || 20, Number(q.daily_review_limit) || 50, q.source_types ?? '["wrong","collected","note"]', q.covered_subjects ?? '[]', Number(q.created_at) || now, Number(q.updated_at) || now);
+          params.push(
+            user,
+            m.id,
+            q.name ?? '',
+            q.target_type ?? 'all',
+            q.bank_id ?? null,
+            q.identity_id ?? null,
+            q.subject_id ?? null,
+            Number(q.daily_new_target) || 20,
+            Number(q.daily_review_limit) || 50,
+            q.source_types ?? 'wrong,collected,note',
+            q.covered_subjects ?? '',
+            q.is_active === undefined || q.is_active === null ? 1 : (Number(q.is_active) ? 1 : 0),
+            Number(q.created_at) || now,
+            Number(q.updated_at) || now,
+          );
         }
         statements.push(
           db.prepare(
-            `INSERT INTO sync_review_plans(user_id,id,name,bank_id,daily_new_target,daily_review_limit,source_types,covered_subjects,created_at,updated_at) VALUES ${placeholders} ` +
-            `ON CONFLICT(user_id,id) DO UPDATE SET name=excluded.name, bank_id=excluded.bank_id, daily_new_target=excluded.daily_new_target, daily_review_limit=excluded.daily_review_limit, source_types=excluded.source_types, covered_subjects=excluded.covered_subjects, updated_at=excluded.updated_at ` +
+            `INSERT INTO sync_review_plans(user_id,id,name,target_type,bank_id,identity_id,subject_id,daily_new_target,daily_review_limit,source_types,covered_subjects,is_active,created_at,updated_at) VALUES ${placeholders} ` +
+            `ON CONFLICT(user_id,id) DO UPDATE SET name=excluded.name, target_type=excluded.target_type, bank_id=excluded.bank_id, identity_id=excluded.identity_id, subject_id=excluded.subject_id, daily_new_target=excluded.daily_new_target, daily_review_limit=excluded.daily_review_limit, source_types=excluded.source_types, covered_subjects=excluded.covered_subjects, is_active=excluded.is_active, updated_at=excluded.updated_at ` +
             `WHERE sync_review_plans.updated_at <= excluded.updated_at`
           ).bind(...params)
         );
@@ -511,10 +586,14 @@ export async function pullChanges(db: D1Database, user: string, cursor: number, 
     FROM sync_changes c JOIN sync_flashcards f ON f.user_id=c.user_id AND f.id=c.entity_id
     WHERE c.user_id=? AND c.kind='flashcard' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all();
   const deletedFlashcards = await db.prepare(`SELECT DISTINCT d.id FROM sync_changes c JOIN sync_deleted_flashcards d ON d.user_id=c.user_id AND d.id=c.entity_id WHERE c.user_id=? AND c.kind='flashcard_delete' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<{id:string}>();
-  const spacedItems = await db.prepare(`SELECT DISTINCT s.item_id, s.plan_id, s.item_type, s.state, s.step, s.reps, s.lapses, s.difficulty, s.stability, s.due_date, s.last_review_at, s.extra, s.updated_at
+  const spacedItems = await db.prepare(`SELECT DISTINCT s.item_id, s.item_type, s.plan_id, s.state, s.reps, s.lapses, s.interval, s.ease_factor, s.due_date, s.last_review_at, s.last_rating, s.extra
     FROM sync_changes c JOIN sync_spaced_items s ON s.user_id=c.user_id AND s.item_id=c.entity_id
-    WHERE c.user_id=? AND c.kind='spaced_item' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all();
-  const reviewPlans = await db.prepare(`SELECT DISTINCT p.id, p.name, p.bank_id, p.daily_new_target, p.daily_review_limit, p.source_types, p.covered_subjects, p.created_at, p.updated_at
+    WHERE c.user_id=? AND c.kind='spaced_item' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<Record<string, unknown>>();
+  const normalizedSpacedItems = spacedItems.results.map(item => ({
+    ...item,
+    item_type: normalizeSpacedItemType(item.item_type),
+  }));
+  const reviewPlans = await db.prepare(`SELECT DISTINCT p.id, p.name, p.target_type, p.bank_id, p.identity_id, p.subject_id, p.source_types, p.covered_subjects, p.daily_new_target, p.daily_review_limit, p.is_active, p.created_at, p.updated_at
     FROM sync_changes c JOIN sync_review_plans p ON p.user_id=c.user_id AND p.id=c.entity_id
     WHERE c.user_id=? AND c.kind='review_plan' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all();
   const notes = await db.prepare(`SELECT DISTINCT n.id, n.remote_id, n.question_id, n.content, n.imgs, n.timestamp, n.updated_at
@@ -532,7 +611,7 @@ export async function pullChanges(db: D1Database, user: string, cursor: number, 
     pull_questions: questions.results,
     pull_flashcards: flashcards.results,
     pull_deleted_flashcards: deletedFlashcards.results.map(d=>d.id),
-    pull_spaced_items: spacedItems.results,
+    pull_spaced_items: normalizedSpacedItems,
     pull_review_plans: reviewPlans.results,
     pull_notes: notes.results,
     pull_deleted_notes: deletedNotes.results.map(d=>d.id),

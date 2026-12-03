@@ -27,27 +27,31 @@ void main() {
 
       await db.execute('''CREATE TABLE SpacedReviewItem (
         item_id TEXT PRIMARY KEY,
-        plan_id TEXT NOT NULL DEFAULT '',
-        item_type INTEGER NOT NULL DEFAULT 0,
+        item_type TEXT NOT NULL DEFAULT 'question',
+        plan_id TEXT,
         state INTEGER NOT NULL DEFAULT 0,
-        step INTEGER NOT NULL DEFAULT 0,
         reps INTEGER NOT NULL DEFAULT 0,
         lapses INTEGER NOT NULL DEFAULT 0,
-        difficulty REAL NOT NULL DEFAULT 0,
-        stability REAL NOT NULL DEFAULT 0,
+        interval INTEGER NOT NULL DEFAULT 0,
+        ease_factor REAL NOT NULL DEFAULT 2.5,
         due_date INTEGER NOT NULL DEFAULT 0,
         last_review_at INTEGER NOT NULL DEFAULT 0,
+        last_rating INTEGER NOT NULL DEFAULT 0,
         extra TEXT
       )''');
 
       await db.execute('''CREATE TABLE ReviewPlans (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        target_type TEXT NOT NULL DEFAULT 'all',
         bank_id TEXT,
+        identity_id TEXT,
+        subject_id TEXT,
+        source_types TEXT DEFAULT 'wrong,collected,note',
+        covered_subjects TEXT DEFAULT '',
         daily_new_target INTEGER NOT NULL DEFAULT 20,
         daily_review_limit INTEGER NOT NULL DEFAULT 50,
-        source_types TEXT NOT NULL DEFAULT '["wrong","collected","note"]',
-        covered_subjects TEXT NOT NULL DEFAULT '[]',
+        is_active INTEGER NOT NULL DEFAULT 1,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )''');
@@ -144,26 +148,28 @@ void main() {
       final now = DateTime.now().millisecondsSinceEpoch;
       await db.insert('SpacedReviewItem', {
         'item_id': 'q_review_1',
+        'item_type': 'question',
         'plan_id': 'plan_test',
-        'item_type': 0,
         'state': 2, // review
-        'step': 1,
         'reps': 3,
         'lapses': 0,
-        'difficulty': 3.2,
-        'stability': 5.0,
+        'interval': 7,
+        'ease_factor': 2.4,
         'due_date': now + 100000,
         'last_review_at': now,
+        'last_rating': 3,
       });
 
       await db.insert('ReviewPlans', {
         'id': 'plan_test',
         'name': '冲刺计划',
+        'target_type': 'bank',
         'bank_id': 'dental_final',
         'daily_new_target': 25,
         'daily_review_limit': 60,
-        'source_types': '["wrong"]',
-        'covered_subjects': '[]',
+        'source_types': 'wrong',
+        'covered_subjects': '',
+        'is_active': 1,
         'created_at': now,
         'updated_at': now,
       });
@@ -199,26 +205,28 @@ void main() {
           {
             'item_id': 'fc_remote_1',
             'plan_id': 'plan_remote',
-            'item_type': 1,
+            'item_type': 0, // 模拟旧后端强转成 0，应结合 CustomFlashcards 自愈为 flashcard
             'state': 1,
-            'step': 0,
             'reps': 1,
             'lapses': 0,
-            'difficulty': 5.0,
-            'stability': 1.0,
+            'interval': 3,
+            'ease_factor': 2.5,
             'due_date': now + 86400000,
             'last_review_at': now,
+            'last_rating': 3,
           }
         ],
         'pull_review_plans': [
           {
             'id': 'plan_remote',
             'name': '云端计划',
+            'target_type': 'bank',
             'bank_id': 'clinical_final',
             'daily_new_target': 15,
             'daily_review_limit': 45,
-            'source_types': '["all"]',
-            'covered_subjects': '[]',
+            'source_types': 'all',
+            'covered_subjects': '',
+            'is_active': 1,
             'created_at': now,
             'updated_at': now,
           }
@@ -234,6 +242,9 @@ void main() {
       final items = await db.query('SpacedReviewItem', where: 'item_id=?', whereArgs: ['fc_remote_1']);
       expect(items.length, 1);
       expect(items.first['plan_id'], 'plan_remote');
+      expect(items.first['item_type'], 'flashcard');
+      expect(items.first['interval'], 3);
+      expect(items.first['last_rating'], 3);
 
       final plans = await db.query('ReviewPlans', where: 'id=?', whereArgs: ['plan_remote']);
       expect(plans.length, 1);

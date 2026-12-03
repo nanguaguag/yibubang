@@ -141,20 +141,20 @@ CREATE TRIGGER IF NOT EXISTS sync_flashcard_no_resurrection BEFORE INSERT ON syn
   WHEN EXISTS(SELECT 1 FROM sync_deleted_flashcards WHERE user_id=NEW.user_id AND id=NEW.id)
   BEGIN SELECT RAISE(IGNORE); END;
 
--- 7. 记忆曲线进度表 (SpacedReviewItem)
+-- 7. 记忆曲线进度表 (SpacedReviewItem，与客户端 UserDBHelper 生产表结构严格对齐)
 CREATE TABLE IF NOT EXISTS sync_spaced_items (
     user_id TEXT NOT NULL,
     item_id TEXT NOT NULL,
-    plan_id TEXT NOT NULL DEFAULT '',
-    item_type INTEGER NOT NULL DEFAULT 0,
+    item_type TEXT NOT NULL DEFAULT 'question',
+    plan_id TEXT,
     state INTEGER NOT NULL DEFAULT 0,
-    step INTEGER NOT NULL DEFAULT 0,
     reps INTEGER NOT NULL DEFAULT 0,
     lapses INTEGER NOT NULL DEFAULT 0,
-    difficulty REAL NOT NULL DEFAULT 0,
-    stability REAL NOT NULL DEFAULT 0,
+    interval INTEGER NOT NULL DEFAULT 0,
+    ease_factor REAL NOT NULL DEFAULT 2.5,
     due_date INTEGER NOT NULL DEFAULT 0,
     last_review_at INTEGER NOT NULL DEFAULT 0,
+    last_rating INTEGER NOT NULL DEFAULT 0,
     extra TEXT,
     updated_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, item_id)
@@ -167,16 +167,20 @@ CREATE TRIGGER IF NOT EXISTS sync_spaced_item_update AFTER UPDATE ON sync_spaced
   INSERT INTO sync_changes(user_id,kind,entity_id) VALUES(NEW.user_id,'spaced_item',NEW.item_id);
 END;
 
--- 8. 复习计划表 (ReviewPlans)
+-- 8. 复习计划表 (ReviewPlans，与客户端 UserDBHelper 生产表结构严格对齐)
 CREATE TABLE IF NOT EXISTS sync_review_plans (
     user_id TEXT NOT NULL,
     id TEXT NOT NULL,
     name TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT 'all',
     bank_id TEXT,
+    identity_id TEXT,
+    subject_id TEXT,
     daily_new_target INTEGER NOT NULL DEFAULT 20,
     daily_review_limit INTEGER NOT NULL DEFAULT 50,
-    source_types TEXT NOT NULL DEFAULT '["wrong","collected","note"]',
-    covered_subjects TEXT NOT NULL DEFAULT '[]',
+    source_types TEXT NOT NULL DEFAULT 'wrong,collected,note',
+    covered_subjects TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, id)

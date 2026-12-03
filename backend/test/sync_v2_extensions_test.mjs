@@ -80,15 +80,15 @@ test('D1 增量扩展：卡片、记忆曲线与复习计划成功 push 并通�
       id: 'fc_001',
       payload: {
         plan_id: 'plan_main',
-        item_type: 1, // flashcard
-        state: 1, // learning
-        step: 1,
+        item_type: 'flashcard',
+        state: 2,
         reps: 2,
-        lapses: 0,
-        difficulty: 4.5,
-        stability: 2.1,
+        lapses: 1,
+        interval: 6,
+        ease_factor: 2.35,
         due_date: now + 86400000,
         last_review_at: now,
+        last_rating: 3,
         extra: JSON.stringify({ fsrs_history: [] }),
         updated_at: now,
       }
@@ -100,11 +100,15 @@ test('D1 增量扩展：卡片、记忆曲线与复习计划成功 push 并通�
       id: 'plan_main',
       payload: {
         name: '期末冲刺计划',
+        target_type: 'subject',
         bank_id: 'dental_final',
+        identity_id: '20301',
+        subject_id: '201',
         daily_new_target: 30,
         daily_review_limit: 80,
-        source_types: '["wrong","collected"]',
-        covered_subjects: '["201","202"]',
+        source_types: 'wrong,collected',
+        covered_subjects: '201,202',
+        is_active: 1,
         created_at: now,
         updated_at: now,
       }
@@ -121,12 +125,131 @@ test('D1 增量扩展：卡片、记忆曲线与复习计划成功 push 并通�
   assert.equal(page.pull_flashcards[0].title, '测试卡片');
 
   assert.equal(page.pull_spaced_items.length, 1);
-  assert.equal(page.pull_spaced_items[0].item_id, 'fc_001');
-  assert.equal(page.pull_spaced_items[0].reps, 2);
+  const pulledItem = page.pull_spaced_items[0];
+  assert.equal(pulledItem.item_id, 'fc_001');
+  assert.equal(pulledItem.item_type, 'flashcard');
+  assert.equal(pulledItem.reps, 2);
+  assert.equal(pulledItem.interval, 6);
+  assert.equal(pulledItem.ease_factor, 2.35);
+  assert.equal(pulledItem.last_rating, 3);
+  assert.equal('step' in pulledItem, false);
+  assert.equal('difficulty' in pulledItem, false);
+  assert.equal('stability' in pulledItem, false);
+  assert.equal('updated_at' in pulledItem, false);
 
   assert.equal(page.pull_review_plans.length, 1);
-  assert.equal(page.pull_review_plans[0].id, 'plan_main');
-  assert.equal(page.pull_review_plans[0].daily_new_target, 30);
+  const pulledPlan = page.pull_review_plans[0];
+  assert.equal(pulledPlan.id, 'plan_main');
+  assert.equal(pulledPlan.target_type, 'subject');
+  assert.equal(pulledPlan.identity_id, '20301');
+  assert.equal(pulledPlan.subject_id, '201');
+  assert.equal(pulledPlan.is_active, 1);
+  assert.equal(pulledPlan.daily_new_target, 30);
+});
+
+test('D1 历史旧表运行时幂等迁移：补齐 sync_spaced_items 与 sync_review_plans 缺失列并规范化历史 item_type', async () => {
+  const { db, wrapper } = createTestDatabase();
+  // 模拟线上存量旧版 sync_spaced_items / sync_review_plans 表结构
+  db.exec(`
+    DROP TABLE sync_spaced_items;
+    CREATE TABLE sync_spaced_items (
+      user_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      plan_id TEXT NOT NULL DEFAULT '',
+      item_type INTEGER NOT NULL DEFAULT 0,
+      state INTEGER NOT NULL DEFAULT 0,
+      step INTEGER NOT NULL DEFAULT 0,
+      reps INTEGER NOT NULL DEFAULT 0,
+      lapses INTEGER NOT NULL DEFAULT 0,
+      difficulty REAL NOT NULL DEFAULT 0,
+      stability REAL NOT NULL DEFAULT 0,
+      due_date INTEGER NOT NULL DEFAULT 0,
+      last_review_at INTEGER NOT NULL DEFAULT 0,
+      extra TEXT,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, item_id)
+    );
+    CREATE TRIGGER sync_spaced_item_insert AFTER INSERT ON sync_spaced_items BEGIN
+      INSERT INTO sync_changes(user_id,kind,entity_id) VALUES(NEW.user_id,'spaced_item',NEW.item_id);
+    END;
+    CREATE TRIGGER sync_spaced_item_update AFTER UPDATE ON sync_spaced_items BEGIN
+      INSERT INTO sync_changes(user_id,kind,entity_id) VALUES(NEW.user_id,'spaced_item',NEW.item_id);
+    END;
+    DROP TABLE sync_review_plans;
+    CREATE TABLE sync_review_plans (
+      user_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      bank_id TEXT,
+      daily_new_target INTEGER NOT NULL DEFAULT 20,
+      daily_review_limit INTEGER NOT NULL DEFAULT 50,
+      source_types TEXT NOT NULL DEFAULT '["wrong","collected","note"]',
+      covered_subjects TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE TRIGGER sync_review_plan_insert AFTER INSERT ON sync_review_plans BEGIN
+      INSERT INTO sync_changes(user_id,kind,entity_id) VALUES(NEW.user_id,'review_plan',NEW.id);
+    END;
+    CREATE TRIGGER sync_review_plan_update AFTER UPDATE ON sync_review_plans BEGIN
+      INSERT INTO sync_changes(user_id,kind,entity_id) VALUES(NEW.user_id,'review_plan',NEW.id);
+    END;
+  `);
+
+  const userId = 'u_legacy_d1';
+  const deviceId = 'd_legacy';
+  const stream = '11112222333344445555666677778888';
+  const now = Date.now();
+
+  const accepted = await pushMutations(wrapper, userId, deviceId, [
+    {
+      seq: 1,
+      stream,
+      kind: 'spaced_item',
+      id: 'q_legacy_1',
+      payload: {
+        plan_id: 'plan_legacy',
+        item_type: 'flashcard',
+        state: 2,
+        reps: 5,
+        lapses: 0,
+        interval: 12,
+        ease_factor: 2.6,
+        due_date: now + 86400000,
+        last_review_at: now,
+        last_rating: 4,
+      },
+    },
+    {
+      seq: 2,
+      stream,
+      kind: 'review_plan',
+      id: 'plan_legacy',
+      payload: {
+        name: '迁移计划',
+        target_type: 'bank',
+        bank_id: 'clinical_final',
+        identity_id: '101',
+        subject_id: '102',
+        is_active: 1,
+        created_at: now,
+        updated_at: now,
+      },
+    },
+  ], now);
+  assert.deepEqual(accepted, [1, 2]);
+
+  const page = await pullChanges(wrapper, userId, 0);
+  assert.equal(page.pull_spaced_items.length, 1);
+  assert.equal(page.pull_spaced_items[0].item_type, 'flashcard');
+  assert.equal(page.pull_spaced_items[0].interval, 12);
+  assert.equal(page.pull_spaced_items[0].ease_factor, 2.6);
+  assert.equal(page.pull_spaced_items[0].last_rating, 4);
+  assert.equal('step' in page.pull_spaced_items[0], false);
+  assert.equal(page.pull_review_plans.length, 1);
+  assert.equal(page.pull_review_plans[0].target_type, 'bank');
+  assert.equal(page.pull_review_plans[0].identity_id, '101');
 });
 
 test('D1 增量扩展：笔记 (note / note_delete) 与主观题自评状态双向同步与防复活', async () => {
