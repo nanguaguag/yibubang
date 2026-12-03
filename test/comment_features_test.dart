@@ -783,5 +783,33 @@ void main() {
         }),
       );
     });
+
+    test('buildCommentFlashcardBack 自动附带评论图片 Markdown (#38)', () {
+      expect(
+        buildCommentFlashcardBack(
+          content: '重点记忆口诀',
+          imgWatermark: 'https://img.example.com/a.jpg',
+        ),
+        '重点记忆口诀\n\n![评论图片](https://img.example.com/a.jpg)',
+      );
+      expect(
+        buildCommentFlashcardBack(
+          content: '',
+          imgWatermark: 'https://img.example.com/only.jpg',
+        ),
+        '![评论图片](https://img.example.com/only.jpg)',
+      );
+      expect(
+        buildCommentFlashcardBack(
+          content: '多图兜底',
+          imgs: 'https://img.example.com/1.jpg, https://img.example.com/2.jpg',
+        ),
+        '多图兜底\n\n![评论图片](https://img.example.com/1.jpg)\n\n![评论图片](https://img.example.com/2.jpg)',
+      );
+      expect(
+        buildCommentFlashcardBack(content: '纯文本评论'),
+        '纯文本评论',
+      );
+    });
   });
 }

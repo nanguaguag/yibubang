@@ -834,7 +834,7 @@ class CommentItem extends StatelessWidget {
                 FlashcardEditDialog.showAsBottomSheet(
                   context,
                   initialFront: question.title ?? '',
-                  initialBack: comment.content,
+                  initialBack: comment.flashcardBackContent,
                   questionId: question.id,
                   initialTags: defaultTags,
                   restoreText: question.restore,

@@ -580,7 +580,7 @@ class _MySavedCommentsPageState extends State<MySavedCommentsPage> {
     await FlashcardEditDialog.showAsBottomSheet(
       context,
       initialFront: meta?.stem ?? '',
-      initialBack: item.content,
+      initialBack: item.flashcardBackContent,
       questionId: item.questionId,
       initialTags: defaultTags,
       restoreText: meta?.restore,

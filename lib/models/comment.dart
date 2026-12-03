@@ -158,6 +158,12 @@ class Comment {
     );
   }
 
+  String get flashcardBackContent => buildCommentFlashcardBack(
+        content: content,
+        imgWatermark: imgWatermark,
+        imgs: imgs,
+      );
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'obj_id': objId,
@@ -287,6 +293,11 @@ class SavedComment {
     );
   }
 
+  String get flashcardBackContent => buildCommentFlashcardBack(
+        content: content,
+        imgWatermark: imgWatermark,
+      );
+
   Comment toComment() {
     return Comment(
       id: commentId,
@@ -380,4 +391,31 @@ class SavedComment {
       syncStatus: (map['sync_status'] as num?)?.toInt() ?? 0,
     );
   }
+}
+
+/// 组装评论一键转闪卡时的背面 Markdown 文本（自动附带评论图片）
+String buildCommentFlashcardBack({
+  required String content,
+  String imgWatermark = '',
+  String imgs = '',
+}) {
+  final imageUrls = <String>[];
+  final wm = imgWatermark.trim();
+  if (wm.isNotEmpty) {
+    imageUrls.add(wm);
+  } else if (imgs.trim().isNotEmpty) {
+    for (final part in imgs.split(',')) {
+      final url = part.trim();
+      if (url.isNotEmpty && !imageUrls.contains(url)) {
+        imageUrls.add(url);
+      }
+    }
+  }
+  if (imageUrls.isEmpty) return content;
+  final buffer = StringBuffer(content.trimRight());
+  for (final url in imageUrls) {
+    if (buffer.isNotEmpty) buffer.write('\n\n');
+    buffer.write('![评论图片]($url)');
+  }
+  return buffer.toString();
 }
