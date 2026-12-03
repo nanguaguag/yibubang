@@ -48,6 +48,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _pageController.dispose();
+    _lastQuestionLauncher.dispose();
     super.dispose();
   }
 

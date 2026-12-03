@@ -208,9 +208,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('默认和自定义快捷键都打开 AI 搜索并聚焦；鼠标切换不抢焦点', (
-    tester,
-  ) async {
+  testWidgets('默认和自定义快捷键都打开 AI 搜索并聚焦；鼠标切换不抢焦点', (tester) async {
     await mount(tester);
     final field = find.byKey(const ValueKey('ai_input'));
     await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
@@ -270,8 +268,11 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
     await pumpReady(tester, find.byType(QuestionDetailPage));
     expect(
-      tester.widget<QuestionDetailPage>(find.byType(QuestionDetailPage))
-          .questions.single.id,
+      tester
+          .widget<QuestionDetailPage>(find.byType(QuestionDetailPage))
+          .questions
+          .single
+          .id,
       'q',
     );
     await tester.pumpWidget(const SizedBox.shrink());

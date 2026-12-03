@@ -43,11 +43,11 @@ T? _firstWhereOrNull<T>(Iterable<T> iterable, bool Function(T) test) {
 }
 
 /// One resume flow shared by the home shortcut, the course button and startup.
-class LastQuestionLauncher {
+class LastQuestionLauncher extends ChangeNotifier {
   bool _opening = false;
 
-  Future<bool> open(BuildContext context) async {
-    if (_opening) return false;
+  Future<void> open(BuildContext context) async {
+    if (_opening) return;
 
     final route = ModalRoute.of(context);
     _opening = true;
@@ -55,7 +55,7 @@ class LastQuestionLauncher {
       final prefs = await SharedPreferences.getInstance();
       final bankId = prefs.getString('activeBankId') ?? 'dental_final';
       final progressBankId = prefs.getString('lastProgressBankId');
-      if (progressBankId != null && progressBankId != bankId) return false;
+      if (progressBankId != null && progressBankId != bankId) return;
 
       final subjectId = prefs.getString('lastSubjectId');
       final chapterId = prefs.getString('lastChapterId');
@@ -63,7 +63,7 @@ class LastQuestionLauncher {
           chapterId == null ||
           subjectId.isEmpty ||
           chapterId.isEmpty) {
-        return false;
+        return;
       }
 
       final subjects = await getSubjectsWithChapters();
@@ -79,7 +79,7 @@ class LastQuestionLauncher {
           !context.mounted ||
           route?.isCurrent == false ||
           (prefs.getString('activeBankId') ?? 'dental_final') != bankId) {
-        return false;
+        return;
       }
 
       await Navigator.of(context).push(
@@ -88,10 +88,9 @@ class LastQuestionLauncher {
               QuestionGridPage(chapter: chapter, directJump: true),
         ),
       );
-      return true;
+      if (context.mounted) notifyListeners();
     } catch (error) {
       debugPrint('恢复上次做题进度失败：$error');
-      return false;
     } finally {
       _opening = false;
     }
@@ -109,8 +108,9 @@ class ChoosedSubjectsPage extends StatefulWidget {
 
 /// 题库页面，展示用户现在正在刷的题库
 class _ChoosedSubjectsPageState extends State<ChoosedSubjectsPage> {
-  late final _lastQuestionLauncher =
-      widget.lastQuestionLauncher ?? LastQuestionLauncher();
+  final _localLastQuestionLauncher = LastQuestionLauncher();
+  LastQuestionLauncher get _lastQuestionLauncher =>
+      widget.lastQuestionLauncher ?? _localLastQuestionLauncher;
   String? _lastSubjectId;
   late Future<List<SubjectWithChapters>> subjectsWithChapters;
   bool _retainDataWhileRefreshing = false;
@@ -124,11 +124,24 @@ class _ChoosedSubjectsPageState extends State<ChoosedSubjectsPage> {
     themeController.recoverTheme(); // 恢复主题
     subjectsWithChapters = getSubjectsWithChapters();
     _maybeAutoResume();
+    _lastQuestionLauncher.addListener(_refreshData);
     CloudSyncService.instance.dataRevision.addListener(_onCloudDataChanged);
   }
 
   @override
+  void didUpdateWidget(covariant ChoosedSubjectsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.lastQuestionLauncher != widget.lastQuestionLauncher) {
+      (oldWidget.lastQuestionLauncher ?? _localLastQuestionLauncher)
+          .removeListener(_refreshData);
+      _lastQuestionLauncher.addListener(_refreshData);
+    }
+  }
+
+  @override
   void dispose() {
+    _lastQuestionLauncher.removeListener(_refreshData);
+    _localLastQuestionLauncher.dispose();
     CloudSyncService.instance.dataRevision.removeListener(_onCloudDataChanged);
     super.dispose();
   }
@@ -181,9 +194,7 @@ class _ChoosedSubjectsPageState extends State<ChoosedSubjectsPage> {
     debugPrint('保存上次做题记录: $lastSubjectId, $lastChapterId');
   }
 
-  Future<void> _resumeLastQuestion() async {
-    if (await _lastQuestionLauncher.open(context) && mounted) _refreshData();
-  }
+  Future<void> _resumeLastQuestion() => _lastQuestionLauncher.open(context);
 
   /// 显示错误信息
   Widget _buildErrorMessage(Object? error) => Center(
