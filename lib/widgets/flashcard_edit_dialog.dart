@@ -769,9 +769,11 @@ class _FlashcardEditDialogState extends State<FlashcardEditDialog> {
             children: [
               Icon(Icons.link_rounded, size: 14, color: scheme.primary),
               const SizedBox(width: 4),
-              Text(
-                '已自动关联原题 (ID: ${widget.questionId})，复习时可一键回溯原题',
-                style: TextStyle(fontSize: 12, color: scheme.primary),
+              Flexible(
+                child: Text(
+                  '已自动关联原题 (ID: ${widget.questionId})，复习时可一键回溯原题',
+                  style: TextStyle(fontSize: 12, color: scheme.primary),
+                ),
               ),
             ],
           ),
