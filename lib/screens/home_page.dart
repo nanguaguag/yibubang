@@ -29,6 +29,7 @@ class _HomePageState extends State<HomePage> {
   Map<String, dynamic> updateData = {}; // 更新信息
   // IndexedStack 会包装每个子页；全局键让导航重排/布局切换保留当前页面实例。
   final Map<String, GlobalKey> _tabKeys = {};
+  final ValueNotifier<int> _aiSearchFocusSignal = ValueNotifier<int>(0);
 
   // 当前应用版本号
   late String currentVersion;
@@ -46,6 +47,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _pageController.dispose();
+    _aiSearchFocusSignal.dispose();
     super.dispose();
   }
 
@@ -109,6 +111,8 @@ class _HomePageState extends State<HomePage> {
 
   void _onItemTapped(int index) {
     if (_selectedIndex == index) return;
+    // 切换主标签时释放隐藏页中可能残留的输入框焦点，避免阻断首页快捷键
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _selectedIndex = index;
     });
@@ -157,6 +161,11 @@ class _HomePageState extends State<HomePage> {
         ShortcutAction.homeMyPage: tabIndex('profile'),
       },
       onSelected: _onItemTapped,
+      onTabActionTriggered: (action) {
+        if (action == ShortcutAction.homeAiSearch) {
+          _aiSearchFocusSignal.value++;
+        }
+      },
       child: child,
     );
   }
@@ -184,7 +193,7 @@ class _HomePageState extends State<HomePage> {
         return _KeepAliveTab(
           key: key,
           active: active,
-          child: const AiSearchPage(),
+          child: AiSearchPage(focusInputSignal: _aiSearchFocusSignal),
         );
       case 'subjects':
         return _KeepAliveTab(

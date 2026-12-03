@@ -68,38 +68,59 @@ class AppBackShortcut extends StatelessWidget {
 
 /// Maps the home tab shortcuts to IDs in the currently configured nav list.
 /// Missing or disabled destinations have a null index and are ignored.
-class HomeTabShortcuts extends StatelessWidget {
+/// Uses [HardwareKeyboard] directly so desktop platforms (especially macOS)
+/// keep handling home shortcuts even when focus moves outside a local Focus node.
+class HomeTabShortcuts extends StatefulWidget {
   const HomeTabShortcuts({
     super.key,
     required this.tabIndexes,
     required this.onSelected,
+    this.onTabActionTriggered,
     required this.child,
   });
 
   final Map<ShortcutAction, int?> tabIndexes;
   final ValueChanged<int> onSelected;
+  final ValueChanged<ShortcutAction>? onTabActionTriggered;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Focus(
-    autofocus: true,
-    onKeyEvent: (_, event) {
-      if (event is! KeyDownEvent ||
-          ModalRoute.of(context)?.isCurrent != true ||
-          isShortcutTextInputFocused()) {
-        return KeyEventResult.ignored;
+  State<HomeTabShortcuts> createState() => _HomeTabShortcutsState();
+}
+
+class _HomeTabShortcutsState extends State<HomeTabShortcuts> {
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+    super.dispose();
+  }
+
+  bool _handleKeyEvent(KeyEvent event) {
+    if (!mounted ||
+        event is! KeyDownEvent ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        isShortcutTextInputFocused()) {
+      return false;
+    }
+    for (final action in ShortcutConfig.actionsByPriority) {
+      if (!_matches(action, event)) continue;
+      final index = widget.tabIndexes[action];
+      if (index != null) {
+        widget.onSelected(index);
+        widget.onTabActionTriggered?.call(action);
+        return true;
       }
-      for (final action in ShortcutConfig.actionsByPriority) {
-        if (!_matches(action, event)) continue;
-        final index = tabIndexes[action];
-        if (index != null) {
-          onSelected(index);
-          return KeyEventResult.handled;
-        }
-        if (runGlobalShortcut(context, action)) return KeyEventResult.handled;
-      }
-      return KeyEventResult.ignored;
-    },
-    child: child,
-  );
+      if (runGlobalShortcut(context, action)) return true;
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

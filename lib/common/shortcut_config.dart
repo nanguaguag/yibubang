@@ -210,6 +210,15 @@ enum ShortcutAction {
       KeyBinding(LogicalKeyboardKey.numpad5),
     ],
   ),
+  aiSearchSubmit(
+    id: 'ai_search_submit',
+    label: 'AI 搜索发送',
+    description: '在 AI 搜索输入框中发送提问，默认 Shift + Enter',
+    defaultBindings: <KeyBinding>[
+      KeyBinding(LogicalKeyboardKey.enter, shift: true),
+      KeyBinding(LogicalKeyboardKey.numpadEnter, shift: true),
+    ],
+  ),
   toggleFullscreen(
     id: 'toggle_fullscreen',
     label: '全屏 / 退出全屏',

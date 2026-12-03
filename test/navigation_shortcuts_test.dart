@@ -176,4 +176,61 @@ void main() {
       expect(selected, [3]);
     },
   );
+
+  testWidgets(
+    'home shortcuts 1-4 work even without local focus and trigger AI focus callback (#39)',
+    (tester) async {
+      final selected = <int>[];
+      final triggered = <ShortcutAction>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeTabShortcuts(
+            tabIndexes: const {
+              ShortcutAction.homeCourses: 0,
+              ShortcutAction.homeDailyPlan: 1,
+              ShortcutAction.homeAiSearch: 2,
+              ShortcutAction.homeStatistics: 3,
+              ShortcutAction.homeMyPage: 4,
+            },
+            onSelected: selected.add,
+            onTabActionTriggered: triggered.add,
+            child: const Scaffold(body: Text('home')),
+          ),
+        ),
+      );
+      await tester.pump();
+      // 模拟 macOS 焦点丢失到根级空白区域
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit4);
+
+      expect(selected, [0, 1, 2, 3]);
+      expect(triggered, [
+        ShortcutAction.homeCourses,
+        ShortcutAction.homeDailyPlan,
+        ShortcutAction.homeAiSearch,
+        ShortcutAction.homeStatistics,
+      ]);
+    },
+  );
+
+  test('aiSearchSubmit shortcut defaults to Shift+Enter and is configurable (#39)', () async {
+    expect(
+      ShortcutConfig.bindingsFor(ShortcutAction.aiSearchSubmit),
+      contains(const KeyBinding(LogicalKeyboardKey.enter, shift: true)),
+    );
+    await ShortcutConfig.clearBinding(ShortcutAction.aiSearchSubmit);
+    await ShortcutConfig.assignBinding(
+      ShortcutAction.aiSearchSubmit,
+      const KeyBinding(LogicalKeyboardKey.enter, ctrl: true),
+    );
+    expect(
+      ShortcutConfig.bindingsFor(ShortcutAction.aiSearchSubmit),
+      const [KeyBinding(LogicalKeyboardKey.enter, ctrl: true)],
+    );
+  });
 }

@@ -661,6 +661,7 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
       case ShortcutAction.homeAiSearch:
       case ShortcutAction.homeStatistics:
       case ShortcutAction.homeMyPage:
+      case ShortcutAction.aiSearchSubmit:
       case ShortcutAction.reviewAgain:
       case ShortcutAction.reviewHard:
       case ShortcutAction.reviewGood:

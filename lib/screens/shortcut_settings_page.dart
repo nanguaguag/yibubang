@@ -456,6 +456,7 @@ class _ShortcutSettingsPageState extends State<ShortcutSettingsPage> {
       ShortcutAction.homeAiSearch => Icons.auto_awesome_outlined,
       ShortcutAction.homeStatistics => Icons.insights,
       ShortcutAction.homeMyPage => Icons.person_outline,
+      ShortcutAction.aiSearchSubmit => Icons.send_outlined,
       ShortcutAction.toggleFullscreen => Icons.fullscreen,
       ShortcutAction.nextQuestion => Icons.keyboard_arrow_right,
       ShortcutAction.previousQuestion => Icons.keyboard_arrow_left,
