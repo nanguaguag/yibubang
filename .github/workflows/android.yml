@@ -18,6 +18,29 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Setup Gradle cache & Maven Central mirror
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Gradle Maven Central mirror (avoid HTTP 429)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+          gradle.beforeSettings { settings ->
+            settings.pluginManagement.repositories.addFirst(
+              settings.pluginManagement.repositories.maven { url = uri(mirrorUrl) }
+            )
+          }
+          gradle.beforeProject { proj ->
+            proj.buildscript.repositories.addFirst(
+              proj.buildscript.repositories.maven { url = uri(mirrorUrl) }
+            )
+            proj.repositories.addFirst(
+              proj.repositories.maven { url = uri(mirrorUrl) }
+            )
+          }
+          EOF
+
       - name: Setup Android SDK Platform 36
         run: |
           SDKMANAGER=$(which sdkmanager 2>/dev/null || true)
