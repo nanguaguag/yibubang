@@ -57,7 +57,15 @@ const List<(String, String, IconData)> _medicalQuestionPool = [
 class AiSearchPage extends StatefulWidget {
   final AiSearchController? controller;
   final Future<void> Function(BuildContext, AiCitation)? openCitation;
-  const AiSearchPage({super.key, this.controller, this.openCitation});
+  final bool active;
+  final int focusRequest;
+  const AiSearchPage({
+    super.key,
+    this.controller,
+    this.openCitation,
+    this.active = true,
+    this.focusRequest = 0,
+  });
 
   @override
   State<AiSearchPage> createState() => _AiSearchPageState();
@@ -68,7 +76,8 @@ class _AiSearchPageState extends State<AiSearchPage>
   late final AiSearchController ai;
   final input = TextEditingController();
   final scroll = ScrollController();
-  final focus = FocusNode();
+  final focus = FocusNode(debugLabel: 'AI search composer');
+  int _handledFocusRequest = 0;
   int? editing;
   bool openingCitation = false;
 
@@ -88,6 +97,7 @@ class _AiSearchPageState extends State<AiSearchPage>
   void initState() {
     super.initState();
     ai = widget.controller ?? AiSearchController();
+    if (!widget.active) _handledFocusRequest = widget.focusRequest;
     focus.onKeyEvent = _composerKey;
     ai.addListener(_changed);
 
@@ -114,6 +124,32 @@ class _AiSearchPageState extends State<AiSearchPage>
       curve: AppAnimation.curve,
     ));
     _entryController.forward();
+    _applyFocusRequest();
+  }
+
+  @override
+  void didUpdateWidget(covariant AiSearchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active) {
+      _handledFocusRequest = widget.focusRequest;
+    }
+    _applyFocusRequest();
+  }
+
+  void _applyFocusRequest() {
+    final request = widget.focusRequest;
+    if (!widget.active || ai.loading || request == _handledFocusRequest) {
+      return;
+    }
+    _handledFocusRequest = request;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          widget.active &&
+          widget.focusRequest == request &&
+          ModalRoute.of(context)?.isCurrent != false) {
+        focus.requestFocus();
+      }
+    });
   }
 
   void _refreshSuggestions({bool useRandom = true}) {
@@ -163,6 +199,7 @@ class _AiSearchPageState extends State<AiSearchPage>
   void _changed() {
     if (!mounted) return;
     setState(() {});
+    _applyFocusRequest();
   }
 
   Duration get duration => MediaQuery.disableAnimationsOf(context)
@@ -203,12 +240,15 @@ class _AiSearchPageState extends State<AiSearchPage>
       }.contains(defaultTargetPlatform);
 
   KeyEventResult _composerKey(FocusNode node, KeyEvent event) {
-    if (!_desktopKeyboard ||
-        event.logicalKey != LogicalKeyboardKey.enter ||
-        !HardwareKeyboard.instance.isShiftPressed ||
-        HardwareKeyboard.instance.isControlPressed ||
-        HardwareKeyboard.instance.isAltPressed ||
-        HardwareKeyboard.instance.isMetaPressed ||
+    final keyboard = HardwareKeyboard.instance;
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter ||
+        !keyboard.isControlPressed ||
+        keyboard.isShiftPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed ||
         !input.value.composing.isCollapsed) {
       return KeyEventResult.ignored;
     }
@@ -1101,6 +1141,7 @@ class _AiSearchPageState extends State<AiSearchPage>
                       controller: input,
                       focusNode: focus,
                       enabled: !ai.loading,
+                      canRequestFocus: widget.active,
                       minLines: 1,
                       maxLines: 5,
                       maxLength: 2000,
@@ -1130,7 +1171,7 @@ class _AiSearchPageState extends State<AiSearchPage>
                               key: const ValueKey('ai_send'),
                               tooltip: editing == null
                                   ? (_desktopKeyboard
-                                      ? '发送问题（Shift+Enter）'
+                                      ? '发送问题（Ctrl+Enter）'
                                       : '发送问题')
                                   : '修改并重试',
                               onPressed: ai.loading ? null : _send,

@@ -29,6 +29,8 @@ class _HomePageState extends State<HomePage> {
   Map<String, dynamic> updateData = {}; // 更新信息
   // IndexedStack 会包装每个子页；全局键让导航重排/布局切换保留当前页面实例。
   final Map<String, GlobalKey> _tabKeys = {};
+  final _lastQuestionLauncher = LastQuestionLauncher();
+  int _aiFocusRequest = 0;
 
   // 当前应用版本号
   late String currentVersion;
@@ -157,6 +159,8 @@ class _HomePageState extends State<HomePage> {
         ShortcutAction.homeMyPage: tabIndex('profile'),
       },
       onSelected: _onItemTapped,
+      onAiSearchShortcut: () => setState(() => _aiFocusRequest++),
+      onResumeLastQuestion: () => _lastQuestionLauncher.open(context),
       child: child,
     );
   }
@@ -174,7 +178,11 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Widget _buildTabWidget(String id, {required bool active}) {
+  Widget _buildTabWidget(
+    String id, {
+    required bool active,
+    required bool selected,
+  }) {
     final key = _tabKeys.putIfAbsent(
       id,
       () => GlobalKey(debugLabel: 'tab_$id'),
@@ -184,13 +192,15 @@ class _HomePageState extends State<HomePage> {
         return _KeepAliveTab(
           key: key,
           active: active,
-          child: const AiSearchPage(),
+          child: AiSearchPage(active: selected, focusRequest: _aiFocusRequest),
         );
       case 'subjects':
         return _KeepAliveTab(
           key: key,
           active: active,
-          child: const ChoosedSubjectsPage(),
+          child: ChoosedSubjectsPage(
+            lastQuestionLauncher: _lastQuestionLauncher,
+          ),
         );
       case 'daily_plan':
         return _KeepAliveTab(
@@ -265,6 +275,7 @@ class _HomePageState extends State<HomePage> {
             _buildTabWidget(
               validItems[i].id,
               active: !isDesktop || i == clampedIndex,
+              selected: i == clampedIndex,
             ),
         ];
 

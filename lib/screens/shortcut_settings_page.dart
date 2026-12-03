@@ -262,6 +262,7 @@ class _ShortcutSettingsPageState extends State<ShortcutSettingsPage> {
                 '← / → 切换上一题 / 下一题；PgUp / PgDn 在当前题目内上下翻页；'
                 '↑ / ↓ 连续滚动（可长按）。F11 在应用内切换全屏，可在上方改键。'
                 'Esc 返回。首页 1–5 切换我的课程、每日计划、AI 搜索、统计、我的。'
+                '首页 Space 继续上次做题，AI 搜索 Ctrl+Enter 发送。'
                 '刷题快捷键在输入笔记、评论时让位给输入框。'
                 '选项键优先于刷题功能快捷键。',
           ),
@@ -456,6 +457,7 @@ class _ShortcutSettingsPageState extends State<ShortcutSettingsPage> {
       ShortcutAction.homeAiSearch => Icons.auto_awesome_outlined,
       ShortcutAction.homeStatistics => Icons.insights,
       ShortcutAction.homeMyPage => Icons.person_outline,
+      ShortcutAction.homeResumeLastQuestion => Icons.play_arrow,
       ShortcutAction.toggleFullscreen => Icons.fullscreen,
       ShortcutAction.nextQuestion => Icons.keyboard_arrow_right,
       ShortcutAction.previousQuestion => Icons.keyboard_arrow_left,

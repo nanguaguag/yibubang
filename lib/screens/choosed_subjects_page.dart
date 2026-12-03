@@ -42,8 +42,66 @@ T? _firstWhereOrNull<T>(Iterable<T> iterable, bool Function(T) test) {
   return null;
 }
 
+/// One resume flow shared by the home shortcut, the course button and startup.
+class LastQuestionLauncher {
+  bool _opening = false;
+
+  Future<bool> open(BuildContext context) async {
+    if (_opening) return false;
+
+    final route = ModalRoute.of(context);
+    _opening = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final bankId = prefs.getString('activeBankId') ?? 'dental_final';
+      final progressBankId = prefs.getString('lastProgressBankId');
+      if (progressBankId != null && progressBankId != bankId) return false;
+
+      final subjectId = prefs.getString('lastSubjectId');
+      final chapterId = prefs.getString('lastChapterId');
+      if (subjectId == null ||
+          chapterId == null ||
+          subjectId.isEmpty ||
+          chapterId.isEmpty) {
+        return false;
+      }
+
+      final subjects = await getSubjectsWithChapters();
+      final subject = _firstWhereOrNull(
+        subjects,
+        (entry) => entry.subject.id == subjectId,
+      );
+      final chapter = _firstWhereOrNull(
+        subject?.chapters ?? const <Chapter>[],
+        (entry) => entry.id == chapterId,
+      );
+      if (chapter == null ||
+          !context.mounted ||
+          route?.isCurrent == false ||
+          (prefs.getString('activeBankId') ?? 'dental_final') != bankId) {
+        return false;
+      }
+
+      await Navigator.of(context).push(
+        adaptivePageRoute(
+          builder: (context) =>
+              QuestionGridPage(chapter: chapter, directJump: true),
+        ),
+      );
+      return true;
+    } catch (error) {
+      debugPrint('恢复上次做题进度失败：$error');
+      return false;
+    } finally {
+      _opening = false;
+    }
+  }
+}
+
 class ChoosedSubjectsPage extends StatefulWidget {
-  const ChoosedSubjectsPage({super.key});
+  const ChoosedSubjectsPage({super.key, this.lastQuestionLauncher});
+
+  final LastQuestionLauncher? lastQuestionLauncher;
 
   @override
   State<ChoosedSubjectsPage> createState() => _ChoosedSubjectsPageState();
@@ -51,6 +109,8 @@ class ChoosedSubjectsPage extends StatefulWidget {
 
 /// 题库页面，展示用户现在正在刷的题库
 class _ChoosedSubjectsPageState extends State<ChoosedSubjectsPage> {
+  late final _lastQuestionLauncher =
+      widget.lastQuestionLauncher ?? LastQuestionLauncher();
   String? _lastSubjectId;
   late Future<List<SubjectWithChapters>> subjectsWithChapters;
   bool _retainDataWhileRefreshing = false;
@@ -122,62 +182,7 @@ class _ChoosedSubjectsPageState extends State<ChoosedSubjectsPage> {
   }
 
   Future<void> _resumeLastQuestion() async {
-    final prefs = await SharedPreferences.getInstance();
-    final activeBankId = prefs.getString('activeBankId') ?? 'dental_final';
-    final progressBankId = prefs.getString('lastProgressBankId');
-    if (progressBankId != null && progressBankId != activeBankId) {
-      debugPrint('上次做题记录属于其他题库，跳过自动恢复');
-      return;
-    }
-
-    final String? subjectId = prefs.getString('lastSubjectId');
-    final String? chapterId = prefs.getString('lastChapterId');
-    final int? lastQIndex = prefs.getInt('lastQIndex');
-
-    debugPrint('读取上次做题记录: $subjectId, $chapterId, $lastQIndex');
-
-    if (subjectId == null ||
-        chapterId == null ||
-        subjectId.isEmpty ||
-        chapterId.isEmpty) {
-      debugPrint('提示: 暂无上次做题记录');
-      return;
-    }
-
-    final data = await getSubjectsWithChapters();
-
-    final subjectWithChapters = _firstWhereOrNull(
-      data,
-      (e) => e.subject.id == subjectId,
-    );
-
-    if (subjectWithChapters == null) {
-      debugPrint('提示: 未找到对应课程');
-      return;
-    }
-
-    final chapter = _firstWhereOrNull(
-      subjectWithChapters.chapters,
-      (c) => c.id == chapterId,
-    );
-
-    if (chapter == null) {
-      debugPrint('提示: 未找到对应章节');
-      return;
-    }
-
-    if (!mounted) return;
-
-    // 直接跳转到题目页
-    await Navigator.push(
-      context,
-      adaptivePageRoute(
-        builder: (context) =>
-            QuestionGridPage(chapter: chapter, directJump: true),
-      ),
-    );
-
-    if (mounted) _refreshData();
+    if (await _lastQuestionLauncher.open(context) && mounted) _refreshData();
   }
 
   /// 显示错误信息

@@ -186,7 +186,7 @@ enum ShortcutAction {
   homeAiSearch(
     id: 'home_ai_search',
     label: 'AI 搜索',
-    description: '主页面切换到 AI 搜索，默认 3',
+    description: '主页面切换到 AI 搜索并聚焦输入框，默认 3',
     defaultBindings: <KeyBinding>[
       KeyBinding(LogicalKeyboardKey.digit3),
       KeyBinding(LogicalKeyboardKey.numpad3),
@@ -209,6 +209,12 @@ enum ShortcutAction {
       KeyBinding(LogicalKeyboardKey.digit5),
       KeyBinding(LogicalKeyboardKey.numpad5),
     ],
+  ),
+  homeResumeLastQuestion(
+    id: 'home_resume_last_question',
+    label: '继续上次做题',
+    description: '从主页面打开上次的题目，默认 Space',
+    defaultBindings: <KeyBinding>[KeyBinding(LogicalKeyboardKey.space)],
   ),
   toggleFullscreen(
     id: 'toggle_fullscreen',

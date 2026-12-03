@@ -73,11 +73,15 @@ class HomeTabShortcuts extends StatelessWidget {
     super.key,
     required this.tabIndexes,
     required this.onSelected,
+    this.onAiSearchShortcut,
+    this.onResumeLastQuestion,
     required this.child,
   });
 
   final Map<ShortcutAction, int?> tabIndexes;
   final ValueChanged<int> onSelected;
+  final VoidCallback? onAiSearchShortcut;
+  final VoidCallback? onResumeLastQuestion;
   final Widget child;
 
   @override
@@ -94,6 +98,12 @@ class HomeTabShortcuts extends StatelessWidget {
         final index = tabIndexes[action];
         if (index != null) {
           onSelected(index);
+          if (action == ShortcutAction.homeAiSearch) onAiSearchShortcut?.call();
+          return KeyEventResult.handled;
+        }
+        if (action == ShortcutAction.homeResumeLastQuestion &&
+            onResumeLastQuestion != null) {
+          onResumeLastQuestion!();
           return KeyEventResult.handled;
         }
         if (runGlobalShortcut(context, action)) return KeyEventResult.handled;

@@ -150,7 +150,7 @@ void main() {
     },
   );
   testWidgets(
-    'desktop Shift+Enter sends; Enter, IME and repeat do not submit',
+    'Ctrl+Enter sends; Enter, Shift+Enter, IME and repeat do not submit',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -160,18 +160,33 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
       expect(gateway.requests, isEmpty);
-      final controller = tester.widget<TextField>(field).controller!;
+      final input = tester.widget<TextField>(field);
+      expect(input.textInputAction, TextInputAction.newline);
+      final controller = input.controller!;
+      // The platform text input inserts the newline for a multiline field.
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: '机制是什么？\n下一行',
+          selection: TextSelection.collapsed(offset: 10),
+        ),
+      );
+      await tester.pump();
+      expect(controller.text, '机制是什么？\n下一行');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      expect(gateway.requests, isEmpty);
       controller.value = const TextEditingValue(
         text: '中文组词',
         selection: TextSelection.collapsed(offset: 4),
         composing: TextRange(start: 0, end: 4),
       );
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       expect(gateway.requests, isEmpty);
       await tester.enterText(field, '机制是什么？');
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
       await pumpUntil(tester, () => gateway.stream != null);
       expect(gateway.requests, hasLength(1));
@@ -180,7 +195,7 @@ void main() {
       await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter);
       expect(gateway.requests, hasLength(1));
       await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       ai.stop();
       await pumpUntil(tester, () => !ai.busy);
       await tester.pumpWidget(const SizedBox.shrink());
