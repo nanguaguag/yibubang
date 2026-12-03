@@ -35,11 +35,78 @@ Future<List<SubjectWithChapters>> getSubjectsWithChapters() async {
   return subjectWithChapters;
 }
 
-T? _firstWhereOrNull<T>(Iterable<T> iterable, bool Function(T) test) {
-  for (final e in iterable) {
-    if (test(e)) return e;
+/// 一键打开上次学习的题目，返回是否成功跳转。
+Future<bool> resumeLastStudyQuestion(
+  BuildContext context, {
+  bool showEmptyTip = false,
+}) async {
+  void notifyEmpty(String msg) {
+    debugPrint(msg);
+    if (showEmptyTip && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+      );
+    }
   }
-  return null;
+
+  final prefs = await SharedPreferences.getInstance();
+  final activeBankId = prefs.getString('activeBankId') ?? 'dental_final';
+  final progressBankId = prefs.getString('lastProgressBankId');
+  if (progressBankId != null && progressBankId != activeBankId) {
+    notifyEmpty('上次做题记录属于其他题库，请切换题库或重新选择章节');
+    return false;
+  }
+
+  final String? subjectId = prefs.getString('lastSubjectId');
+  final String? chapterId = prefs.getString('lastChapterId');
+  final int? lastQIndex = prefs.getInt('lastQIndex');
+
+  debugPrint('读取上次做题记录: $subjectId, $chapterId, $lastQIndex');
+
+  if (subjectId == null ||
+      chapterId == null ||
+      subjectId.isEmpty ||
+      chapterId.isEmpty) {
+    notifyEmpty('暂无上次学习记录');
+    return false;
+  }
+
+  final data = await getSubjectsWithChapters();
+
+  SubjectWithChapters? subjectWithChapters;
+  for (final e in data) {
+    if (e.subject.id == subjectId) {
+      subjectWithChapters = e;
+      break;
+    }
+  }
+  if (subjectWithChapters == null) {
+    notifyEmpty('未找到上次学习的课程');
+    return false;
+  }
+
+  Chapter? chapter;
+  for (final c in subjectWithChapters.chapters) {
+    if (c.id == chapterId) {
+      chapter = c;
+      break;
+    }
+  }
+  if (chapter == null) {
+    notifyEmpty('未找到上次学习的章节');
+    return false;
+  }
+
+  if (!context.mounted) return false;
+
+  await Navigator.push(
+    context,
+    adaptivePageRoute(
+      builder: (context) =>
+          QuestionGridPage(chapter: chapter!, directJump: true),
+    ),
+  );
+  return true;
 }
 
 class ChoosedSubjectsPage extends StatefulWidget {
@@ -122,62 +189,8 @@ class _ChoosedSubjectsPageState extends State<ChoosedSubjectsPage> {
   }
 
   Future<void> _resumeLastQuestion() async {
-    final prefs = await SharedPreferences.getInstance();
-    final activeBankId = prefs.getString('activeBankId') ?? 'dental_final';
-    final progressBankId = prefs.getString('lastProgressBankId');
-    if (progressBankId != null && progressBankId != activeBankId) {
-      debugPrint('上次做题记录属于其他题库，跳过自动恢复');
-      return;
-    }
-
-    final String? subjectId = prefs.getString('lastSubjectId');
-    final String? chapterId = prefs.getString('lastChapterId');
-    final int? lastQIndex = prefs.getInt('lastQIndex');
-
-    debugPrint('读取上次做题记录: $subjectId, $chapterId, $lastQIndex');
-
-    if (subjectId == null ||
-        chapterId == null ||
-        subjectId.isEmpty ||
-        chapterId.isEmpty) {
-      debugPrint('提示: 暂无上次做题记录');
-      return;
-    }
-
-    final data = await getSubjectsWithChapters();
-
-    final subjectWithChapters = _firstWhereOrNull(
-      data,
-      (e) => e.subject.id == subjectId,
-    );
-
-    if (subjectWithChapters == null) {
-      debugPrint('提示: 未找到对应课程');
-      return;
-    }
-
-    final chapter = _firstWhereOrNull(
-      subjectWithChapters.chapters,
-      (c) => c.id == chapterId,
-    );
-
-    if (chapter == null) {
-      debugPrint('提示: 未找到对应章节');
-      return;
-    }
-
-    if (!mounted) return;
-
-    // 直接跳转到题目页
-    await Navigator.push(
-      context,
-      adaptivePageRoute(
-        builder: (context) =>
-            QuestionGridPage(chapter: chapter, directJump: true),
-      ),
-    );
-
-    if (mounted) _refreshData();
+    final jumped = await resumeLastStudyQuestion(context);
+    if (jumped && mounted) _refreshData();
   }
 
   /// 显示错误信息

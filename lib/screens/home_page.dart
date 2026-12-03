@@ -30,6 +30,7 @@ class _HomePageState extends State<HomePage> {
   // IndexedStack 会包装每个子页；全局键让导航重排/布局切换保留当前页面实例。
   final Map<String, GlobalKey> _tabKeys = {};
   final ValueNotifier<int> _aiSearchFocusSignal = ValueNotifier<int>(0);
+  bool _resumingLastStudy = false;
 
   // 当前应用版本号
   late String currentVersion;
@@ -146,6 +147,16 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _resumeLastStudy() async {
+    if (_resumingLastStudy || !mounted) return;
+    _resumingLastStudy = true;
+    try {
+      await resumeLastStudyQuestion(context, showEmptyTip: true);
+    } finally {
+      _resumingLastStudy = false;
+    }
+  }
+
   Widget _withHomeShortcuts(List<BottomNavItem> items, Widget child) {
     int? tabIndex(String id) {
       final index = items.indexWhere((item) => item.id == id);
@@ -166,6 +177,7 @@ class _HomePageState extends State<HomePage> {
           _aiSearchFocusSignal.value++;
         }
       },
+      onResumeLastStudy: _resumeLastStudy,
       child: child,
     );
   }

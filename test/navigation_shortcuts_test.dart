@@ -233,4 +233,39 @@ void main() {
       const [KeyBinding(LogicalKeyboardKey.enter, ctrl: true)],
     );
   });
+
+  testWidgets('Space triggers resumeLastStudy on home route and respects text input focus (#39)',
+      (tester) async {
+    expect(
+      ShortcutConfig.bindingsFor(ShortcutAction.resumeLastStudy),
+      const [KeyBinding(LogicalKeyboardKey.space)],
+    );
+    var resumed = 0;
+    final focusNode = FocusNode();
+    addTearDown(focusNode.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeTabShortcuts(
+          tabIndexes: const {ShortcutAction.homeCourses: 0},
+          onSelected: (_) {},
+          onResumeLastStudy: () => resumed++,
+          child: Scaffold(
+            body: TextField(focusNode: focusNode),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    expect(resumed, 1);
+
+    // 输入框聚焦时不拦截空格
+    focusNode.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    expect(resumed, 1);
+  });
 }

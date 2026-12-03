@@ -219,6 +219,12 @@ enum ShortcutAction {
       KeyBinding(LogicalKeyboardKey.numpadEnter, shift: true),
     ],
   ),
+  resumeLastStudy(
+    id: 'resume_last_study',
+    label: '继续上次学习',
+    description: '在首页一键打开上次学习的题目，默认 Space',
+    defaultBindings: <KeyBinding>[KeyBinding(LogicalKeyboardKey.space)],
+  ),
   toggleFullscreen(
     id: 'toggle_fullscreen',
     label: '全屏 / 退出全屏',
