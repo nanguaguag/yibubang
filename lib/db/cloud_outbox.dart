@@ -442,6 +442,36 @@ class CloudOutbox {
     return rows.isEmpty ? 0 : rows.single['cursor'] as int;
   }
 
+  static Future<Set<String>> _tableColumns(
+    DatabaseExecutor db,
+    String table,
+    Map<String, Set<String>> cache,
+  ) async {
+    final cached = cache[table];
+    if (cached != null) return cached;
+    final info = await db.rawQuery('PRAGMA table_info($table)');
+    final cols = info
+        .map((r) => r['name']?.toString() ?? '')
+        .where((name) => name.isNotEmpty)
+        .toSet();
+    cache[table] = cols;
+    return cols;
+  }
+
+  static Future<Map<String, dynamic>> _filterToTableColumns(
+    DatabaseExecutor db,
+    String table,
+    Map<String, dynamic> row,
+    Map<String, Set<String>> cache,
+  ) async {
+    final cols = await _tableColumns(db, table, cache);
+    if (cols.isEmpty) return row;
+    return {
+      for (final entry in row.entries)
+        if (cols.contains(entry.key)) entry.key: entry.value,
+    };
+  }
+
   /// 页面数据和游标同一事务；崩溃只会重放本页，不会跳过未落库数据。
   static Future<void> mergePage(
     Database db,
@@ -459,6 +489,7 @@ class CloudOutbox {
         (data['has_more'] == true && next == previous)) {
       throw const FormatException('云端分页游标无效');
     }
+    final tableColsCache = <String, Set<String>>{};
     await db.transaction((tx) async {
       await tx.update('CloudSyncContext', {'applying': 1}, where: 'id=1');
       for (final id in (data['pull_deleted_activities'] as List? ?? const [])) {
@@ -505,9 +536,15 @@ class CloudOutbox {
         final fc = Map<String, dynamic>.from(value as Map);
         final id = fc['id']?.toString();
         if (id == null || id.isEmpty) continue;
-        await tx.insert(
+        final sanitized = await _filterToTableColumns(
+          tx,
           'CustomFlashcards',
           fc,
+          tableColsCache,
+        );
+        await tx.insert(
+          'CustomFlashcards',
+          sanitized,
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
@@ -515,9 +552,15 @@ class CloudOutbox {
         final item = Map<String, dynamic>.from(value as Map);
         final itemId = item['item_id']?.toString();
         if (itemId == null || itemId.isEmpty) continue;
-        await tx.insert(
+        final sanitized = await _filterToTableColumns(
+          tx,
           'SpacedReviewItem',
           item,
+          tableColsCache,
+        );
+        await tx.insert(
+          'SpacedReviewItem',
+          sanitized,
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
@@ -525,9 +568,15 @@ class CloudOutbox {
         final plan = Map<String, dynamic>.from(value as Map);
         final planId = plan['id']?.toString();
         if (planId == null || planId.isEmpty) continue;
-        await tx.insert(
+        final sanitized = await _filterToTableColumns(
+          tx,
           'ReviewPlans',
           plan,
+          tableColsCache,
+        );
+        await tx.insert(
+          'ReviewPlans',
+          sanitized,
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }

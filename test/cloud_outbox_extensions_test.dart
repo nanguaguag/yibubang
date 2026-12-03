@@ -306,5 +306,126 @@ void main() {
       expect(notes.map((n) => n['id']).toList(), ['remote_n2']);
       expect(notes.single['content'], '云端同步过来的新笔记');
     });
+
+    test('mergePage 兼容生产库 SpacedReviewItem 缺少 step/difficulty/stability/updated_at 列 (#37)',
+        () async {
+      final prodLikeDb = await openDatabase(
+        inMemoryDatabasePath,
+        singleInstance: false,
+      );
+      addTearDown(() => prodLikeDb.close());
+      await prodLikeDb.execute('''CREATE TABLE Question (
+        id TEXT PRIMARY KEY,
+        chapter_id TEXT,
+        chapter_parent_id TEXT,
+        cut_question TEXT DEFAULT '0',
+        user_answer TEXT,
+        status INTEGER DEFAULT 0,
+        collection INTEGER DEFAULT 0,
+        updated_at INTEGER DEFAULT 0
+      )''');
+      await prodLikeDb.execute('''CREATE TABLE Activities (
+        id TEXT PRIMARY KEY,
+        title TEXT,
+        description TEXT,
+        timestamp INTEGER,
+        bank_id TEXT,
+        question_id TEXT,
+        identity_id TEXT,
+        subject_id TEXT,
+        chapter_id TEXT,
+        is_right TEXT,
+        duration INTEGER DEFAULT 0
+      )''');
+      await prodLikeDb.execute('''CREATE TABLE Notes (
+        id TEXT PRIMARY KEY,
+        remote_id TEXT,
+        question_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        imgs TEXT NOT NULL DEFAULT '[]',
+        timestamp INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL DEFAULT 0,
+        sync_status INTEGER NOT NULL DEFAULT 0
+      )''');
+      await prodLikeDb.execute('''CREATE TABLE CustomFlashcards (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        front TEXT NOT NULL,
+        back TEXT NOT NULL,
+        question_id TEXT,
+        tags TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )''');
+      // 与 UserDBHelper 生产库一致：不含 step/difficulty/stability/updated_at
+      await prodLikeDb.execute('''CREATE TABLE SpacedReviewItem (
+        item_id TEXT PRIMARY KEY,
+        item_type TEXT NOT NULL DEFAULT 'question',
+        plan_id TEXT,
+        state INTEGER NOT NULL DEFAULT 0,
+        reps INTEGER NOT NULL DEFAULT 0,
+        lapses INTEGER NOT NULL DEFAULT 0,
+        interval INTEGER NOT NULL DEFAULT 0,
+        ease_factor REAL NOT NULL DEFAULT 2.5,
+        due_date INTEGER NOT NULL DEFAULT 0,
+        last_review_at INTEGER NOT NULL DEFAULT 0,
+        last_rating INTEGER NOT NULL DEFAULT 0,
+        extra TEXT
+      )''');
+      await prodLikeDb.execute('''CREATE TABLE ReviewPlans (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        target_type TEXT NOT NULL DEFAULT 'all',
+        bank_id TEXT,
+        identity_id TEXT,
+        subject_id TEXT,
+        source_types TEXT DEFAULT 'wrong,collected,note',
+        covered_subjects TEXT DEFAULT '',
+        daily_new_target INTEGER NOT NULL DEFAULT 20,
+        daily_review_limit INTEGER NOT NULL DEFAULT 50,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )''');
+
+      await CloudOutbox.install(prodLikeDb);
+      await CloudOutbox.bind(prodLikeDb, 'user_issue_37');
+
+      await CloudOutbox.mergePage(prodLikeDb, 'user_issue_37', {
+        'next_cursor': 5,
+        'high_watermark': 5,
+        'has_more': false,
+        'pull_deleted_activities': <String>[],
+        'pull_activities': <Map<String, dynamic>>[],
+        'pull_questions': <Map<String, dynamic>>[],
+        'pull_spaced_items': [
+          {
+            'item_id': 'q_37',
+            'plan_id': 'plan_1',
+            'item_type': 'question',
+            'state': 2,
+            'step': 1,
+            'reps': 4,
+            'lapses': 0,
+            'difficulty': 5.2,
+            'stability': 14.5,
+            'due_date': 1700000000000,
+            'last_review_at': 1699900000000,
+            'extra': '{"algo":"fsrs"}',
+            'updated_at': 1699900000000,
+          },
+        ],
+      }, 0);
+
+      final rows = await prodLikeDb.query(
+        'SpacedReviewItem',
+        where: 'item_id=?',
+        whereArgs: ['q_37'],
+      );
+      expect(rows.length, 1);
+      expect(rows.single['reps'], 4);
+      expect(rows.single['state'], 2);
+      expect(rows.single['extra'], '{"algo":"fsrs"}');
+    });
   });
 }
