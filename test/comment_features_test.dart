@@ -376,6 +376,8 @@ void main() {
               category: SavedCommentCategory.myComment.value,
               content: content,
               imgWatermark: imageUrl,
+              timestamp: 1000,
+              updatedAt: 1000,
             ),
           );
         });
