@@ -26,18 +26,43 @@ jobs:
           mkdir -p ~/.gradle/init.d
           cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
           def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+          def prependMirror = { repoHandler ->
+            if (repoHandler.findByName("GoogleMavenCentralMirror") == null) {
+              def repo = repoHandler.maven {
+                name = "GoogleMavenCentralMirror"
+                url = uri(mirrorUrl)
+              }
+              repoHandler.remove(repo)
+              repoHandler.addFirst(repo)
+            }
+          }
+          def rewriteMavenCentral = { repoHandler ->
+            repoHandler.all { repo ->
+              if (repo instanceof MavenArtifactRepository) {
+                def urlStr = repo.url?.toString() ?: ""
+                if (urlStr.startsWith("https://repo.maven.apache.org/maven2") ||
+                    urlStr.startsWith("https://repo1.maven.org/maven2")) {
+                  repo.url = uri(mirrorUrl)
+                }
+              }
+            }
+          }
           gradle.beforeSettings { settings ->
-            settings.pluginManagement.repositories.addFirst(
-              settings.pluginManagement.repositories.maven { url = uri(mirrorUrl) }
-            )
+            settings.pluginManagement.repositories {
+              maven {
+                name = "GoogleMavenCentralMirror"
+                url = uri(mirrorUrl)
+              }
+              google()
+              gradlePluginPortal()
+            }
+            rewriteMavenCentral(settings.pluginManagement.repositories)
+            rewriteMavenCentral(settings.dependencyResolutionManagement.repositories)
           }
           gradle.beforeProject { proj ->
-            proj.buildscript.repositories.addFirst(
-              proj.buildscript.repositories.maven { url = uri(mirrorUrl) }
-            )
-            proj.repositories.addFirst(
-              proj.repositories.maven { url = uri(mirrorUrl) }
-            )
+            prependMirror(proj.buildscript.repositories)
+            rewriteMavenCentral(proj.buildscript.repositories)
+            rewriteMavenCentral(proj.repositories)
           }
           EOF
 
