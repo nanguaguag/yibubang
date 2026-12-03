@@ -400,22 +400,31 @@ String buildCommentFlashcardBack({
   String imgs = '',
 }) {
   final imageUrls = <String>[];
-  final wm = imgWatermark.trim();
-  if (wm.isNotEmpty) {
-    imageUrls.add(wm);
+  void addIfValid(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return;
+    }
+    final normalized = uri.toString();
+    if (!imageUrls.contains(normalized)) {
+      imageUrls.add(normalized);
+    }
+  }
+
+  if (imgWatermark.trim().isNotEmpty) {
+    addIfValid(imgWatermark);
   } else if (imgs.trim().isNotEmpty) {
     for (final part in imgs.split(',')) {
-      final url = part.trim();
-      if (url.isNotEmpty && !imageUrls.contains(url)) {
-        imageUrls.add(url);
-      }
+      addIfValid(part);
     }
   }
   if (imageUrls.isEmpty) return content;
-  final buffer = StringBuffer(content.trimRight());
+  final buffer = StringBuffer(content.trim().isEmpty ? '' : content.trimRight());
   for (final url in imageUrls) {
     if (buffer.isNotEmpty) buffer.write('\n\n');
-    buffer.write('![评论图片]($url)');
+    buffer.write('![评论图片](<$url>)');
   }
   return buffer.toString();
 }
