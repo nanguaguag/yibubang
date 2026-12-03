@@ -1,5 +1,29 @@
 # 当前开发状态
 
+## 2026-12-03 版本发布：v2.2.6+216 与发布 Skill 沉淀（完成）
+
+- **版本与清单升级**：`pubspec.yaml` 递增至 `2.2.6+216`，`yibubang_update.json` 同步升级至 `v2.2.6` 全平台资产链接与发布说明；
+- **规范化 Release Notes**：新增 `docs/release-notes/v2.2.6.md`（采用 `What's Changed` 分类 + `Contributors` + `Full Changelog` 对比链接），并更新 `docs/release-notes/README.md`；
+- **发布流程沉淀为项目级 Skill**：新增 `.agents/skills/release/SKILL.md`，固化版本发布文件清单、Release Notes 模板、质量门禁及 Tag 推送规范；
+- **Git 标记与触发构建**：执行全量静态分析与自动化测试后，提交发布 commit、打附注 Tag `v2.2.6` 并推送 `origin/main` 触发四平台 CI/CD Release 流水线。
+
+## 2026-12-03 Discussion #36 Android 卡死 P0+P1+P2 性能优化（完成）
+
+1. **P0：大幅缩短题库安装临界区、去重整库校验、CPU 计算移入后台 Isolate 与调度修复 (`lib/repositories/question_bank_repository.dart`, `lib/services/ykb_bank_sync_service.dart`, `lib/services/ykb_bank_smart_sync_service.dart`, `lib/main.dart`)**：
+   - `_installValidatedFile` 将目录准备、OS 级文件拷贝（不再主线程 `readAsBytes()` 全文件载入内存）、后台 `Isolate.run` 流式 SHA-256 及校验全部移出 `UserDatabaseCoordinator.instance.run` 临界区，且对同哈希已校验文件免去重复整库 `integrity_check`；
+   - `YkbBankSyncService.fetchChapterQuestionsResult` 的 DES 解密/JSON 解析与 `YkbBankSmartSyncService` 的 `_chapterHash` 大章哈希移入 `Isolate.run`，消除主线程掉帧；
+   - `YkbBankSmartSyncResult` 补齐 `retryAfterMs` 与 `permanentStop`，`main.dart` 的 `_silentBankSmartSync` 改为单实例 Timer、尊重退避时长且应用切后台时不触发续传。
+2. **P1：网络批次与整库安装解耦 + 局部章节投影增量刷新 (`lib/services/ykb_bank_smart_sync_service.dart`, `lib/db/question_projection.dart`, `lib/db/data_transfer.dart`)**：
+   - 后台静默同步（`deferInstallIfMore: true`）复用同目录持久化暂存库 `${bankId}.delta-pending.sqlite`（配合 `.basehash` 校验），多批增量合并写入暂存库，待全部批次完成或手动触发时仅执行 1 次原子换库；
+   - 新增 `QuestionProjection.refreshChapters` 与 `rebuildAttachedQuestionCount(..., affectedChapterIds: ...)`，单批增量安装仅增量刷新受影响章节的 `QuestionRelations` 与对错统计，避免每次删除并全量重建整库投影。
+3. **P2：消除其余后台性能放大项 (`lib/db/database_helper.dart`, `lib/db/cloud_outbox.dart`, `lib/screens/question_grid_page.dart`, `test/cloud_outbox_extensions_test.dart`)**：
+   - `_repairCoreIndexes` 新增 `idx_activity_qid_title ON Activities(question_id,title)`，消除 `YkbPullService` 40 次全表扫描；
+   - `CloudOutbox` 新增 `CloudOutboxBackfill` 一次性回填标记，修复 `bind` 每次冷启动重复将已 ACK 的笔记/归纳评论重新塞回队列的缺陷；
+   - `QuestionGridPage` 改听 `CloudSyncService.instance.dataRevision` 而非宽泛状态通知，避免同步开始/进行中反复重查整章题目。
+4. **质量门禁**：
+   - `dart analyze lib/ test/`：0 issues；
+   - 核心回归测试（`ykb_smart_sync_test`、`user_database_coordinator_test`、`cloud_outbox_extensions_test`、`cloud_outbox_test`、`home_data_refresh_test`、`official_sync_queue_test`）：60/60 PASS。
+
 ## 2026-12-03 Issue #37 / #38 / #39 缺陷修复与首页快捷继续学习（完成）
 
 1. **Issue #37：前后端彻底对齐 `SpacedReviewItem` / `ReviewPlans` 表结构并部署线上 Worker (`backend/schema.sql`, `backend/src/sync_v2.ts`, `backend/test/sync_v2_extensions_test.mjs`, `lib/db/cloud_outbox.dart`, `test/cloud_outbox_extensions_test.dart`)**：

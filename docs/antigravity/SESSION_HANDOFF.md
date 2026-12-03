@@ -1,6 +1,39 @@
 # 跨会话交接
 
-## 最新交接：2026-12-03 完成 Issue #37 / #38 / #39 修复并分项提交
+## 最新交接：2026-12-03 发布 v2.2.6+216 并沉淀标准化发布 Skill
+
+- **用户授权与操作目标**：
+  1. 提交 Discussion #36 的 P0+P1+P2 性能优化改动（已提交 `656baac`）；
+  2. 将规范化 Release Notes（`What's Changed`、`Full Changelog`、`New Contributors`、`Contributors`）与发版文件清单/操作步骤沉淀为项目级 Skill（`.agents/skills/release/SKILL.md`）；
+  3. 升级发布 `v2.2.6+216`，打附注 Tag `v2.2.6` 并推送至远端触发 CI/CD 发布。
+- **完成项**：
+  1. **发布 Skill 沉淀**：创建 `.agents/skills/release/SKILL.md`，下次发版可直接激活复用；
+  2. **v2.2.6 版本与发布说明**：更新 `pubspec.yaml`（`2.2.6+216`）、`yibubang_update.json`、`docs/release-notes/v2.2.6.md` 与 `docs/release-notes/README.md`；
+  3. **门禁验证与推送**：执行 `flutter analyze --no-fatal-infos` 与全量 `flutter test --no-pub`，提交发布 commit、打 `v2.2.6` Tag 并推送 `origin/main`。
+- **未完成项 / 下一次第一步**：
+  - 关注 GitHub Actions `Release Build & Publish`（`v2.2.6`）四平台构建与 GitHub Release 自动发布状态。
+
+## 前次交接：2026-12-03 Discussion #36 Android 卡死 P0+P1+P2 性能优化
+
+- **用户授权与操作目标**：
+  - 基于 Discussion #36 审计结论，完整落地 P0 + P1 + P2 性能优化（严格保持纯优化边界，不影响已有功能）。
+- **完成项**：
+  1. **P0 (`lib/repositories/question_bank_repository.dart`, `lib/services/ykb_bank_sync_service.dart`, `lib/services/ykb_bank_smart_sync_service.dart`, `lib/main.dart`)**：
+     - 将文件拷贝、后台 `Isolate.run` 流式 SHA-256 与校验全部移出 `UserDatabaseCoordinator` 临界区，跳过同哈希重复整库校验；
+     - 大报文 DES 解密/JSON 解析与大章 `_chapterHash` 移入 `Isolate.run`；
+     - `_silentBankSmartSync` 引入单实例 Timer、按 `retryAfterMs`/`permanentStop` 精准调度并避免切后台时续传。
+  2. **P1 (`lib/services/ykb_bank_smart_sync_service.dart`, `lib/db/question_projection.dart`, `lib/db/data_transfer.dart`)**：
+     - 后台静默分批复用持久化暂存库 `.delta-pending.sqlite`（带 `.basehash` 校验），将 8~9 次整库替换合并为最终 1 次；
+     - 新增 `QuestionProjection.refreshChapters` 与 `rebuildAttachedQuestionCount(affectedChapterIds: ...)` 实现局部章节投影与统计增量刷新。
+  3. **P2 (`lib/db/database_helper.dart`, `lib/db/cloud_outbox.dart`, `lib/screens/question_grid_page.dart`, `test/cloud_outbox_extensions_test.dart`)**：
+     - 新增 `idx_activity_qid_title` 索引；新增 `CloudOutboxBackfill` 避免重启重复补扫已 ACK 的笔记/评论；`QuestionGridPage` 改听 `CloudSyncService.instance.dataRevision`。
+- **质量门禁验证**：
+  - `dart analyze lib/ test/`：**No issues found!**
+  - 6 个核心回归测试套件：**60/60 PASS**（含新增 `CloudOutbox.bind` 防重复入队回归测试）。
+- **未完成项 / 下一次第一步**：
+  - 本次优化改动保留在本地工作区（未自动 `git commit`），待用户检阅或真机验证后按需提交。
+
+## 前次交接：2026-12-03 完成 Issue #37 / #38 / #39 修复并分项提交
 
 - **用户授权与操作目标**：
   1. Issue #37：分析并修复 Android 同步做题记录失败（`table SpacedReviewItem has no column named step`）；
