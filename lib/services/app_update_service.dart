@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
@@ -12,6 +13,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../common/github_proxy.dart';
 import '../common/version_utils.dart';
+import 'windows_update_installer.dart';
 
 /// 应用检查更新与下载安装管理服务
 class AppUpdateService {
@@ -179,6 +181,15 @@ class AppUpdateService {
       buildNumber: _cachedBuildNumber,
     );
     final acceleratedUrl = await GitHubProxyConfig.resolveDownloadUrl(rawUrl);
+
+    if (!kIsWeb && Platform.isWindows) {
+      await WindowsUpdateInstaller().installRelease(
+        Uri.parse(rawUrl),
+        downloadUri: Uri.parse(acceleratedUrl),
+        onProgress: onProgress,
+      );
+      exit(0);
+    }
 
     final client = http.Client();
     try {
