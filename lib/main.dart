@@ -169,7 +169,8 @@ Future<void> _silentBankSmartSync() async {
       // 尊重退避时长，不再每 4 分钟无效轮询唤醒
       final ms = max(result.retryAfterMs!, const Duration(minutes: 4).inMilliseconds);
       nextDelay = Duration(milliseconds: ms);
-    } else if (result.isSuccess && result.remainingChapters > 0) {
+    } else if (result.isSuccess &&
+        (result.directoryPending || result.remainingChapters > 0)) {
       nextDelay = const Duration(minutes: 4);
     }
     if (nextDelay != null) {
