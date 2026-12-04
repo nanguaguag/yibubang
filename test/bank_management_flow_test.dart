@@ -23,8 +23,10 @@ import 'package:yibubang/screens/bank_subscriptions_page.dart';
 import 'package:yibubang/screens/question_bank_page.dart';
 import 'package:yibubang/screens/choosed_subjects_page.dart';
 import 'package:yibubang/services/bank_creation_service.dart';
+import 'package:yibubang/services/bank_export_service.dart';
 import 'package:yibubang/services/bank_subscription_loader.dart';
 import 'package:yibubang/services/bank_subscription_service.dart';
+import 'package:yibubang/services/question_bank_file_service.dart';
 import 'package:yibubang/services/ykb_bank_sync_service.dart';
 import 'package:yibubang/widgets/bank_action_button.dart';
 
@@ -132,6 +134,52 @@ void main() {
     await service.addSource(manifest);
     await service.check(sourceId: BankSource.fresh(manifest).id);
     await service.selectSource(bank, BankSource.fresh(manifest).id);
+  });
+  test('imports a portable ZIP over a catalog restored from Windows', () async {
+    final repository = QuestionBankRepository();
+    final archive = await BankExportService.zip(File(bank.localPath), directory);
+    final userDb = await UserDBHelper().database;
+    await userDb.update(
+      'QuestionBank',
+      {'local_path': r'C:\old-install\QuestionBank\fixture\fixture.sqlite'},
+      where: 'bank_id = ?',
+      whereArgs: [bank.bankId],
+    );
+    expect((await repository.find(bank.bankId))!.localPath, bank.localPath);
+
+    var conflictShown = false;
+    final merged = await repository.importFile(
+      archive.path,
+      onConflict: (_) async {
+        conflictShown = true;
+        return BankImportMode.merge;
+      },
+    );
+    expect(conflictShown, isTrue);
+    expect(merged.localPath, bank.localPath);
+    final row = (await userDb.query(
+      'QuestionBank',
+      columns: ['local_path'],
+      where: 'bank_id = ?',
+      whereArgs: [bank.bankId],
+    )).single;
+    expect(row['local_path'], bank.localPath);
+
+    await QuestionBankDatabaseManager().closeBank(bank.bankId);
+    await DatabaseHelper().close();
+    await File(bank.localPath).delete();
+    await userDb.update(
+      'QuestionBank',
+      {'local_path': r'C:\old-install\QuestionBank\fixture\fixture.sqlite'},
+      where: 'bank_id = ?',
+      whereArgs: [bank.bankId],
+    );
+    final installed = await repository.importFile(
+      archive.path,
+      onConflict: (_) async => fail('There is no local file to merge'),
+    );
+    expect(installed.localPath, bank.localPath);
+    expect(await File(installed.localPath).exists(), isTrue);
   });
   tearDown(() async {
     service.stop();
