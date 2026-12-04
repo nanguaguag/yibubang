@@ -1,5 +1,7 @@
 import 'dart:io' show Platform, File;
+
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:photo_view/photo_view_gallery.dart';
@@ -8,7 +10,18 @@ import 'package:http/http.dart' as http;
 import 'package:flutter_image_gallery_saver/flutter_image_gallery_saver.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter/services.dart';
+
 import 'common/app_network_image.dart';
+
+enum _ImageAction {
+  save('保存图像', Icons.save_alt),
+  copyLink('复制图像链接', Icons.link),
+  textbook('在医不帮云端教材中查看', Icons.menu_book_outlined);
+
+  const _ImageAction(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
 
 /// 每一页全屏图片关联的教材回退上下文。
 class FullScreenImagePageFallback {
@@ -51,7 +64,15 @@ class FullScreenImageView extends StatefulWidget {
 }
 
 class _FullScreenImageViewState extends State<FullScreenImageView> {
-  late PageController _pageController;
+  static const double _maxCoverMultiplier = 2;
+  static const double _zoomStep = 1.25;
+  final _pages =
+      <
+        (int, int),
+        ({ImageProvider provider, PhotoViewController controller})
+      >{};
+  late final PageController _pageController;
+  PointerDeviceKind? _longPressDevice;
   late int _currentIndex;
   final Set<int> _failedPages = <int>{};
   final Map<int, int> _retryTokens = <int, int>{};
@@ -144,9 +165,8 @@ class _FullScreenImageViewState extends State<FullScreenImageView> {
       final response = await http.get(Uri.parse(url));
       if (response.statusCode != 200) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('下载失败')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('下载失败')));
         return;
       }
       bytes = response.bodyBytes;
@@ -154,9 +174,8 @@ class _FullScreenImageViewState extends State<FullScreenImageView> {
       final file = File(url);
       if (!file.existsSync()) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('文件不存在')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('文件不存在')));
         return;
       }
       bytes = await file.readAsBytes();
@@ -169,14 +188,12 @@ class _FullScreenImageViewState extends State<FullScreenImageView> {
       try {
         await FlutterImageGallerySaver.saveImage(Uint8List.fromList(bytes));
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('成功保存到相册')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('成功保存到相册')));
       } catch (e) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('保存失败: $e')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('保存失败: $e')));
       }
     } else {
       // 获取 macOS/Windows/Linux 下用户文档目录（或 Pictures 目录）
@@ -185,61 +202,129 @@ class _FullScreenImageViewState extends State<FullScreenImageView> {
       final file = File(filePath);
       await file.writeAsBytes(bytes);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已保存到 $filePath')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已保存到 $filePath')));
     }
   }
 
   Future<void> _copyImageUrl(String url) async {
     await Clipboard.setData(ClipboardData(text: url));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('成功复制图像URL')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('成功复制图像URL')));
   }
 
-  void _onLongPress() {
-    if (_isCurrentPageFailed) return;
-    final url = widget.imageUrls[_currentIndex];
+  Future<void> _showImageMenu({Offset? anchor}) async {
+    if (ModalRoute.of(context)?.isCurrent != true ||
+        widget.imageUrls.isEmpty ||
+        _isCurrentPageFailed ||
+        _searchingTextbook) {
+      return;
+    }
+    final index = _currentIndex;
+    final url = widget.imageUrls[index];
     if (url.trim().isEmpty) return;
-    showModalBottomSheet(
-      context: context,
-      builder: (_) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 20),
-            ListTile(
-              leading: const Icon(Icons.save_alt),
-              title: const Text('保存图像'),
-              onTap: () {
-                Navigator.pop(context);
-                _saveImage(url);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.link),
-              title: const Text('复制图像链接'),
-              onTap: () {
-                Navigator.pop(context);
-                _copyImageUrl(url);
-              },
-            ),
-            if (_hasCloudFallback)
-              ListTile(
-                leading: const Icon(Icons.menu_book_outlined),
-                title: const Text('在医不帮云端教材中查看'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _triggerCloudTextbook(_currentIndex);
-                },
-              ),
-            const SizedBox(height: 20),
-          ],
+    final options = [
+      _ImageAction.save,
+      _ImageAction.copyLink,
+      if (_hasCloudFallback) _ImageAction.textbook,
+    ];
+    final _ImageAction? action;
+    if (anchor == null) {
+      action = await showModalBottomSheet<_ImageAction>(
+        context: context,
+        builder: (sheetContext) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final option in options)
+                ListTile(
+                  leading: Icon(option.icon),
+                  title: Text(option.label),
+                  onTap: () => Navigator.pop(sheetContext, option),
+                ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } else {
+      final overlay =
+          Navigator.of(context).overlay!.context.findRenderObject()
+              as RenderBox;
+      action = await showMenu<_ImageAction>(
+        context: context,
+        position: RelativeRect.fromSize(
+          overlay.globalToLocal(anchor) & Size.zero,
+          overlay.size,
+        ),
+        items: [
+          for (final option in options)
+            PopupMenuItem(value: option, child: Text(option.label)),
+        ],
+      );
+    }
+    if (!mounted) return;
+    switch (action) {
+      case _ImageAction.save:
+        await _saveImage(url);
+      case _ImageAction.copyLink:
+        await _copyImageUrl(url);
+      case _ImageAction.textbook:
+        await _triggerCloudTextbook(index);
+      case null:
+        break;
+    }
+  }
+
+  void _zoomImage(Size viewport, double? factor) {
+    if (_isCurrentPageFailed || _searchingTextbook) return;
+    final page = _pages[(_currentIndex, _retryTokens[_currentIndex] ?? 0)];
+    final currentScale = page?.controller.scale;
+    if (page == null || currentScale == null || viewport.isEmpty) return;
+
+    // Read the frame already loaded by PhotoView to match its pinch bounds.
+    final stream = page.provider.resolve(const ImageConfiguration());
+    final listener = ImageStreamListener((info, _) {
+      final imageSize = Size(
+        info.image.width.toDouble(),
+        info.image.height.toDouble(),
+      );
+      info.dispose();
+      final fit = applyBoxFit(BoxFit.contain, imageSize, viewport);
+      final cover = applyBoxFit(BoxFit.cover, imageSize, viewport);
+      final minScale = fit.destination.width / fit.source.width;
+      final maxScale =
+          cover.destination.width / cover.source.width * _maxCoverMultiplier;
+      if (factor == null) page.controller.position = Offset.zero;
+      page.controller.scale = factor == null
+          ? minScale
+          : (currentScale * factor).clamp(minScale, maxScale);
+    });
+    stream.addListener(listener);
+    stream.removeListener(listener);
+  }
+
+  KeyEventResult _handleZoomKey(KeyEvent event, Size viewport) {
+    if ((event is! KeyDownEvent && event is! KeyRepeatEvent) ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        HardwareKeyboard.instance.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.equal:
+      case LogicalKeyboardKey.add:
+      case LogicalKeyboardKey.numpadAdd:
+        _zoomImage(viewport, _zoomStep);
+      case LogicalKeyboardKey.minus:
+      case LogicalKeyboardKey.numpadSubtract:
+        _zoomImage(viewport, 1 / _zoomStep);
+      case LogicalKeyboardKey.digit0:
+      case LogicalKeyboardKey.numpad0:
+        _zoomImage(viewport, null);
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
   }
 
   Widget _buildFailureView(BuildContext context, int index) {
@@ -249,8 +334,7 @@ class _FullScreenImageViewState extends State<FullScreenImageView> {
         index < widget.imageUrls.length &&
         widget.imageUrls[index].trim().isNotEmpty;
     final message =
-        fallback?.failureMessage ??
-        (hasUrl ? '图片加载失败，请检查网络连接' : '原教材图片不存在');
+        fallback?.failureMessage ?? (hasUrl ? '图片加载失败，请检查网络连接' : '原教材图片不存在');
     final canSearchCloud =
         widget.onCloudTextbookFallback != null && fallback != null;
 
@@ -397,35 +481,64 @@ class _FullScreenImageViewState extends State<FullScreenImageView> {
       backgroundColor: Colors.black,
       body: Stack(
         children: [
-          GestureDetector(
-            onTap: _isCurrentPageFailed ? null : () => Navigator.pop(context),
-            onLongPress: _onLongPress,
-            child: PhotoViewGallery.builder(
-              itemCount: widget.imageUrls.length,
-              pageController: _pageController,
-              onPageChanged: (idx) => setState(() => _currentIndex = idx),
-              builder: (context, index) {
-                final url = widget.imageUrls[index].trim();
-                if (_failedPages.contains(index) || url.isEmpty) {
-                  return PhotoViewGalleryPageOptions.customChild(
-                    disableGestures: true,
-                    child: _buildFailureView(context, index),
-                  );
-                }
-                final retryToken = _retryTokens[index] ?? 0;
-                return PhotoViewGalleryPageOptions(
-                  key: ValueKey('gallery_${index}_$retryToken'),
-                  imageProvider: _getImageProvider(url),
-                  minScale: PhotoViewComputedScale.contained,
-                  maxScale: PhotoViewComputedScale.covered * 2,
-                  errorBuilder: (context, error, stackTrace) {
-                    _markPageFailed(index);
-                    return _buildFailureView(context, index);
+          LayoutBuilder(
+            builder: (context, constraints) => Focus(
+              autofocus: true,
+              onKeyEvent: (_, event) =>
+                  _handleZoomKey(event, constraints.biggest),
+              child: GestureDetector(
+                onTap: _isCurrentPageFailed
+                    ? null
+                    : () => Navigator.pop(context),
+                onSecondaryTapUp: (details) =>
+                    _showImageMenu(anchor: details.globalPosition),
+                onLongPressDown: (details) => _longPressDevice = details.kind,
+                onLongPress: () {
+                  if (_longPressDevice == PointerDeviceKind.touch ||
+                      _longPressDevice == PointerDeviceKind.stylus ||
+                      _longPressDevice == PointerDeviceKind.invertedStylus) {
+                    _showImageMenu();
+                  }
+                },
+                child: PhotoViewGallery.builder(
+                  itemCount: widget.imageUrls.length,
+                  pageController: _pageController,
+                  onPageChanged: (idx) => setState(() => _currentIndex = idx),
+                  builder: (context, index) {
+                    final url = widget.imageUrls[index].trim();
+                    if (_failedPages.contains(index) || url.isEmpty) {
+                      return PhotoViewGalleryPageOptions.customChild(
+                        disableGestures: true,
+                        child: _buildFailureView(context, index),
+                      );
+                    }
+                    final retryToken = _retryTokens[index] ?? 0;
+                    final page = _pages.putIfAbsent(
+                      (index, retryToken),
+                      () => (
+                        provider: _getImageProvider(url),
+                        controller: PhotoViewController(),
+                      ),
+                    );
+                    return PhotoViewGalleryPageOptions(
+                      key: ValueKey('gallery_${index}_$retryToken'),
+                      imageProvider: page.provider,
+                      controller: page.controller,
+                      minScale: PhotoViewComputedScale.contained,
+                      maxScale:
+                          PhotoViewComputedScale.covered * _maxCoverMultiplier,
+                      errorBuilder: (context, error, stackTrace) {
+                        _markPageFailed(index);
+                        return _buildFailureView(context, index);
+                      },
+                    );
                   },
-                );
-              },
-              scrollPhysics: const BouncingScrollPhysics(),
-              backgroundDecoration: const BoxDecoration(color: Colors.black),
+                  scrollPhysics: const BouncingScrollPhysics(),
+                  backgroundDecoration: const BoxDecoration(
+                    color: Colors.black,
+                  ),
+                ),
+              ),
             ),
           ),
           if (!_isCurrentPageFailed && _hasCloudFallback)
@@ -460,6 +573,9 @@ class _FullScreenImageViewState extends State<FullScreenImageView> {
   @override
   void dispose() {
     _pageController.dispose();
+    for (final page in _pages.values) {
+      page.controller.dispose();
+    }
     super.dispose();
   }
 }
