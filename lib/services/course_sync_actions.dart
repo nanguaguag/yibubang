@@ -191,7 +191,13 @@ class CourseSyncActions extends ChangeNotifier {
           ),
         );
       }
-    } catch (error) {
+    } catch (error, stackTrace) {
+      unawaited(SyncDebugLog.instance.recordError(
+        area: '课程同步',
+        action: action.label,
+        error: error,
+        stackTrace: stackTrace,
+      ));
       if (messenger.mounted) {
         messenger.showSnackBar(
           SnackBar(content: Text('${action.label}失败：$error')),

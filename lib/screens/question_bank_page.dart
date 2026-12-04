@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
@@ -6,6 +8,7 @@ import '../models/bank_source.dart';
 import '../repositories/question_bank_repository.dart';
 import '../services/question_bank_file_service.dart';
 import '../services/bank_subscription_service.dart';
+import '../services/sync_debug_log.dart';
 import '../common/platform_adaptive.dart';
 import '../common/app_shapes.dart';
 import '../widgets/bank_export_button.dart';
@@ -112,7 +115,13 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
       ).showSnackBar(SnackBar(content: Text(info.message ?? info.label)));
     } on BankImportCancelled {
       task?.finish();
-    } catch (error) {
+    } catch (error, stackTrace) {
+      unawaited(SyncDebugLog.instance.recordError(
+        area: '题库导入',
+        action: '读取或安装题库',
+        error: error,
+        stackTrace: stackTrace,
+      ));
       task?.finish(error: '$error');
       if (mounted) {
         ScaffoldMessenger.of(
@@ -283,7 +292,13 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
     } on BankImportCancelled {
       task?.finish();
       // Closing the import choice is a normal cancellation.
-    } catch (error) {
+    } catch (error, stackTrace) {
+      unawaited(SyncDebugLog.instance.recordError(
+        area: '题库导入',
+        action: '读取或安装题库',
+        error: error,
+        stackTrace: stackTrace,
+      ));
       task?.finish(error: '$error');
       if (mounted) {
         ScaffoldMessenger.of(
