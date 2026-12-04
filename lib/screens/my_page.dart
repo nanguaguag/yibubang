@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yibubang/db/settings.dart';
 
@@ -433,11 +434,71 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
+  static const _secureStorage = FlutterSecureStorage();
+  static const _rememberedLoginKey = 'ykb_remembered_login';
+
   final _formKey = GlobalKey<FormState>();
   final TextEditingController _accountController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
 
   bool _loading = false;
+  bool _rememberCredentials = false;
+  bool _credentialsInteracted = false;
+  ScaffoldMessengerState? _loginBannerMessenger;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRememberedCredentials();
+  }
+
+  Future<void> _loadRememberedCredentials() async {
+    try {
+      final saved = await _secureStorage.read(key: _rememberedLoginKey);
+      if (saved == null) return;
+      final credentials = jsonDecode(saved) as Map<String, dynamic>;
+      final account = credentials['account'] as String?;
+      final password = credentials['password'] as String?;
+      if (!mounted ||
+          _credentialsInteracted ||
+          account == null ||
+          password == null ||
+          _accountController.text.isNotEmpty ||
+          _passwordController.text.isNotEmpty) {
+        return;
+      }
+      _accountController.text = account;
+      _passwordController.text = password;
+      setState(() => _rememberCredentials = true);
+    } catch (e) {
+      debugPrint('Unable to read remembered YKB credentials (${e.runtimeType})');
+    }
+  }
+
+  Future<void> _saveRememberedCredentials(String account, String password) async {
+    try {
+      if (_rememberCredentials) {
+        await _secureStorage.write(
+          key: _rememberedLoginKey,
+          value: jsonEncode({'account': account, 'password': password}),
+        );
+      }
+    } catch (e) {
+      debugPrint('Unable to save remembered YKB credentials (${e.runtimeType})');
+    }
+  }
+
+  Future<void> _setRememberCredentials(bool? value) async {
+    if (value == null) return;
+    _credentialsInteracted = true;
+    setState(() => _rememberCredentials = value);
+    if (value) return;
+    try {
+      await _secureStorage.delete(key: _rememberedLoginKey);
+    } catch (e) {
+      debugPrint('Unable to clear remembered YKB credentials (${e.runtimeType})');
+    }
+  }
 
   void _handleLogin() async {
     if (_formKey.currentState!.validate()) {
@@ -451,6 +512,7 @@ class _LoginPageState extends State<LoginPage> {
         if (resp['code'].toString() == '200') {
           final prefs = await SharedPreferences.getInstance();
           final userData = resp['data'] as Map;
+          await _saveRememberedCredentials(mobile, password);
           // 个人资料是可选项，缺失时清除旧账号对应的资料。
           for (final key in [
             'mobile',
@@ -526,14 +588,15 @@ class _LoginPageState extends State<LoginPage> {
     }
 
     final messenger = ScaffoldMessenger.of(context);
+    _loginBannerMessenger = messenger;
     messenger.hideCurrentMaterialBanner();
     messenger.showMaterialBanner(
       MaterialBanner(
         elevation: 2,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         leading: const Icon(Icons.info_outline, color: Colors.orange),
-        backgroundColor:
-            Theme.of(context).colorScheme.errorContainer.withValues(alpha: 0.95),
+        backgroundColor: Theme.of(context).colorScheme.errorContainer
+            .withValues(alpha: 0.95),
         content: SelectableText(
           displayContent,
           style: TextStyle(
@@ -562,7 +625,12 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   void dispose() {
-    ScaffoldMessenger.of(context).hideCurrentMaterialBanner();
+    final messenger = _loginBannerMessenger;
+    if (messenger != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (messenger.mounted) messenger.hideCurrentMaterialBanner();
+      });
+    }
     _accountController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -575,11 +643,11 @@ class _LoginPageState extends State<LoginPage> {
     return Scaffold(
       appBar: AppBar(
         leading: Navigator.canPop(context)
-            ? (isDesktopLayout(context) ? const CloseButton() : const BackButton())
+            ? (isDesktopLayout(context)
+                  ? const CloseButton()
+                  : const BackButton())
             : null,
-        actions: <Widget>[
-          rebuildSettingsBtn(context),
-        ],
+        actions: <Widget>[rebuildSettingsBtn(context)],
         title: const Text("登录医考帮"),
       ),
       body: Center(
@@ -594,6 +662,7 @@ class _LoginPageState extends State<LoginPage> {
                   constraints: const BoxConstraints(maxWidth: maxWidth),
                   child: TextFormField(
                     controller: _accountController,
+                    autofillHints: const [AutofillHints.username],
                     decoration: const InputDecoration(
                       labelText: '医考帮账号(手机号)',
                       border: OutlineInputBorder(),
@@ -613,6 +682,7 @@ class _LoginPageState extends State<LoginPage> {
                   constraints: const BoxConstraints(maxWidth: maxWidth),
                   child: TextFormField(
                     controller: _passwordController,
+                    autofillHints: const [AutofillHints.password],
                     decoration: const InputDecoration(
                       labelText: '密码',
                       border: OutlineInputBorder(),
@@ -630,6 +700,18 @@ class _LoginPageState extends State<LoginPage> {
                 const SizedBox(height: 20),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: maxWidth),
+                  child: CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text('记住医考帮账号和密码'),
+                    subtitle: const Text('下次打开登录页时自动填入。'),
+                    value: _rememberCredentials,
+                    onChanged: _loading ? null : _setRememberCredentials,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: maxWidth),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.start,
                     children: const [
@@ -637,7 +719,7 @@ class _LoginPageState extends State<LoginPage> {
                       SizedBox(width: 5),
                       Expanded(
                         child: Text(
-                          '登录医考帮账号能够让您看到所有的题目评论、题目的作答统计信息等。医不帮APP仅提供第三方登录，不会保存您的账号密码。',
+                          '登录医考帮账号后可查看题目评论和作答统计。',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ),
