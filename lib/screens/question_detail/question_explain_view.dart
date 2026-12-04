@@ -60,23 +60,24 @@ class QuestionExplainView extends StatelessWidget {
                         if (question.isSubjective)
                           Row(
                             children: [
-                              const Text(
-                                '自评：',
-                                style: TextStyle(fontSize: 14),
-                              ),
+                              const Text('自评：', style: TextStyle(fontSize: 14)),
                               Flexible(
                                 child: Text(
                                   userQuestion.status == 1
                                       ? '已掌握 (正确)'
                                       : (userQuestion.status == 2
-                                          ? '未掌握 (待复习)'
-                                          : (userAnswer.isNotEmpty ? userAnswer : '背题浏览')),
+                                            ? '未掌握 (待复习)'
+                                            : (userAnswer.isNotEmpty
+                                                  ? userAnswer
+                                                  : '背题浏览')),
                                   style: TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.bold,
                                     color: userQuestion.status == 1
                                         ? Colors.green
-                                        : (userQuestion.status == 2 ? Colors.red : Colors.grey),
+                                        : (userQuestion.status == 2
+                                              ? Colors.red
+                                              : Colors.grey),
                                   ),
                                 ),
                               ),
@@ -115,7 +116,7 @@ class QuestionExplainView extends StatelessWidget {
                             ),
                           ),
                         const SizedBox(height: 10),
-                        const Divider(color: Color(0x22888888)),
+                        const Divider(),
                       ],
                     ),
                   ),
@@ -155,26 +156,31 @@ class QuestionExplainView extends StatelessWidget {
                 break;
               case 'label':
                 sectionWidgets.add(
-                  QuestionLabelView(
+                  ReadingContent(
                     key: const ValueKey('section_label'),
-                    question: question,
+                    applyTypography: false,
+                    child: QuestionLabelView(question: question),
                   ),
                 );
                 break;
               case 'note':
                 sectionWidgets.add(
-                  QuestionNoteView(
+                  ReadingContent(
                     key: const ValueKey('section_note'),
-                    question: question,
+                    applyTypography: false,
+                    child: QuestionNoteView(question: question),
                   ),
                 );
                 break;
               case 'comment':
                 sectionWidgets.add(
-                  CommentPage(
+                  ReadingContent(
                     key: ValueKey('comment_$index'),
-                    question: question,
-                    scrollController: scrollController,
+                    applyTypography: false,
+                    child: CommentPage(
+                      question: question,
+                      scrollController: scrollController,
+                    ),
                   ),
                 );
                 break;
@@ -222,7 +228,7 @@ class QuestionExplainView extends StatelessWidget {
     String analysisText,
     String? storedImages,
   ) {
-    const Color orangeAccent = Color(0xFFB39D6B);
+    final theme = Theme.of(context);
     void copySection() {
       Clipboard.setData(ClipboardData(text: analysisText));
     }
@@ -234,21 +240,14 @@ class QuestionExplainView extends StatelessWidget {
         Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Icon(icon, color: orangeAccent, size: 24),
+            Icon(icon, color: theme.colorScheme.onSurfaceVariant, size: 24),
             const SizedBox(width: 6),
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: orangeAccent,
-              ),
-            ),
+            Text(title, style: theme.textTheme.titleMedium),
             const Spacer(),
             _CopyFeedbackButton(
               text: analysisText,
               tooltip: '复制$title',
-              color: orangeAccent,
+              color: theme.colorScheme.onSurfaceVariant,
             ),
           ],
         ),
@@ -278,7 +277,7 @@ class QuestionExplainView extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 10),
-        const Divider(color: Color(0x22888888)),
+        const Divider(),
       ],
     );
     return ReadingContent(child: section);
@@ -364,4 +363,3 @@ class _CopyFeedbackButtonState extends State<_CopyFeedbackButton> {
     );
   }
 }
-

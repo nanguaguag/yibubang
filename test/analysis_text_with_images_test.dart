@@ -549,12 +549,13 @@ void main() {
     expect(find.byTooltip('返回上一章：'), findsNothing);
     expect(find.byTooltip('进入下一章：'), findsNothing);
 
-    final buttons = tester.widgetList<ElevatedButton>(
-      find.byType(ElevatedButton),
-    );
-    expect(buttons, hasLength(2));
-    for (final btn in buttons) {
-      expect(btn.onPressed, isNull);
+    for (final tooltip in ['上一题', '下一题']) {
+      final button = tester.widget<IconButton>(
+        find.byWidgetPredicate(
+          (widget) => widget is IconButton && widget.tooltip == tooltip,
+        ),
+      );
+      expect(button.onPressed, isNull);
     }
 
     await tester.pumpWidget(const SizedBox.shrink());

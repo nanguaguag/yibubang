@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yibubang/models/chapter.dart';
 import 'package:yibubang/models/question.dart';
 import 'package:yibubang/models/question_section_config.dart';
+import 'package:yibubang/screens/comment_page.dart';
 import 'package:yibubang/screens/question_detail/question_detail_controller.dart';
 import 'package:yibubang/screens/question_detail/question_explain_view.dart';
 import 'package:yibubang/screens/question_detail/question_page_item.dart';
@@ -46,7 +47,7 @@ void main() {
     expect(layout.position, ContentPosition.center);
     await prefs.setString(ReadingLayoutController.prefsKey, 'invalid json');
     await layout.load();
-    expect(layout.maxWidth, 960);
+    expect(layout.maxWidth, 760);
   });
 
   testWidgets(
@@ -111,8 +112,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(tester.getSize(find.text('排版测试题干')).width, 960);
-      expect(tester.getTopLeft(find.text('排版测试题干')).dx, 220);
+      expect(tester.getSize(find.text('排版测试题干')).width, 760);
+      expect(tester.getTopLeft(find.text('排版测试题干')).dx, 320);
       final outsideBefore = tester.getRect(
         find.byKey(const ValueKey('outside')),
       );
@@ -168,9 +169,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('typography settings fit on narrow screens', (
-    tester,
-  ) async {
+  testWidgets('typography settings fit on narrow screens', (tester) async {
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(const MaterialApp(home: TypographySettingsPage()));
@@ -181,14 +180,15 @@ void main() {
   });
 
   testWidgets(
-    'answer, statistics, source and divider share the reading width',
+    'answer, statistics, source and comments share the reading width',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1400, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await layout.update(maxWidth: 640, horizontalInset: 24);
       final sections = QuestionSectionConfig.getDefaultSections();
       for (final section in sections) {
-        section.enabled = section.id == 'answer_stat';
+        section.enabled =
+            section.id == 'answer_stat' || section.id == 'comment';
       }
       await QuestionSectionConfig.saveConfig(sections);
       addTearDown(QuestionSectionConfig.resetToDefault);
@@ -238,14 +238,14 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
       for (final position in [
         ContentPosition.center,
         ContentPosition.left,
         ContentPosition.right,
       ]) {
         await layout.update(position: position);
-        await tester.pumpAndSettle();
+        await tester.pump();
         final title = tester.getRect(find.text('答案区限宽测试'));
         final section = find.byKey(const ValueKey('section_answer_stat'));
         final region = tester.getRect(section);
@@ -254,6 +254,9 @@ void main() {
         final divider = tester.getRect(
           find.descendant(of: section, matching: find.byType(Divider)),
         );
+        final comments = tester.getRect(find.byType(CommentPage));
+        expect(comments.left, title.left);
+        expect(comments.right, title.right);
         expect(region.width, 640);
         for (final rect in [region, stats, source, divider]) {
           expect(rect.left, title.left);
@@ -263,7 +266,7 @@ void main() {
 
       await tester.binding.setSurfaceSize(const Size(320, 900));
       await layout.update(horizontalInset: 80);
-      await tester.pumpAndSettle();
+      await tester.pump();
       final narrowAnswer = tester.getRect(
         find.text('答案：正确答案 A, 你的答案 A', findRichText: true),
       );

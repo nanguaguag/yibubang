@@ -11,7 +11,9 @@ class ReadingLayoutController extends ChangeNotifier {
   static final instance = ReadingLayoutController._();
   static const prefsKey = 'reading_layout_v1';
 
-  double maxWidth = 960;
+  static const double defaultMaxWidth = 760;
+
+  double maxWidth = defaultMaxWidth;
   double horizontalInset = 0;
   ContentPosition position = ContentPosition.center;
   TextAlign textAlign = TextAlign.left;
@@ -33,7 +35,7 @@ class ReadingLayoutController extends ChangeNotifier {
       return value.toDouble().clamp(min, max);
     }
 
-    final width = number('maxWidth', 960, 0, 1440);
+    final width = number('maxWidth', defaultMaxWidth, 0, 1440);
     maxWidth = width == 0 ? 0 : width.clamp(480, 1440);
     horizontalInset = number('horizontalInset', 0, 0, 80);
     position =
@@ -92,7 +94,7 @@ class ReadingLayoutController extends ChangeNotifier {
   }
 
   Future<void> reset() => update(
-    maxWidth: 960,
+    maxWidth: defaultMaxWidth,
     horizontalInset: 0,
     position: ContentPosition.center,
     textAlign: TextAlign.left,
@@ -101,10 +103,16 @@ class ReadingLayoutController extends ChangeNotifier {
   );
 }
 
-/// 仅包裹题目正文；不限制外层滚动视口、笔记或评论的宽度。
+/// 让各个刷题区块共享正文栏的宽度和位置。
 class ReadingContent extends StatelessWidget {
-  const ReadingContent({super.key, required this.child});
+  const ReadingContent({
+    super.key,
+    required this.child,
+    this.applyTypography = true,
+  });
+
   final Widget child;
+  final bool applyTypography;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -132,14 +140,16 @@ class ReadingContent extends StatelessWidget {
               },
               child: SizedBox(
                 width: width,
-                child: DefaultTextStyle.merge(
-                  textAlign: layout.textAlign,
-                  style: TextStyle(
-                    height: layout.lineHeight,
-                    letterSpacing: layout.letterSpacing,
-                  ),
-                  child: child,
-                ),
+                child: applyTypography
+                    ? DefaultTextStyle.merge(
+                        textAlign: layout.textAlign,
+                        style: TextStyle(
+                          height: layout.lineHeight,
+                          letterSpacing: layout.letterSpacing,
+                        ),
+                        child: child,
+                      )
+                    : child,
               ),
             ),
           );

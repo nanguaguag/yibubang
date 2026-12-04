@@ -34,9 +34,8 @@ Future<bool> showPublishCommentSheet(
   final loggedIn = await checkLoginStatus();
   if (!context.mounted) return false;
   if (!loggedIn) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('请先登录医考帮账号后再发表评论')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('请先登录医考帮账号后再发表评论')));
     return false;
   }
 
@@ -250,9 +249,8 @@ class _CommentPageState extends State<CommentPage>
         widget.question.id,
         category: SavedCommentCategory.myComment,
       );
-      final opposedIds = await CommentService.instance.getLocalOpposedCommentIds(
-        widget.question.id,
-      );
+      final opposedIds = await CommentService.instance
+          .getLocalOpposedCommentIds(widget.question.id);
       if (mounted) {
         setState(() {
           _myPraised = praised;
@@ -385,25 +383,16 @@ class _CommentPageState extends State<CommentPage>
   }
 
   Widget _buildHeader(BuildContext context) {
-    const Color orangeAccent = Color(0xFFB39D6B);
     final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: 10),
-        Row(
+        Wrap(
+          spacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            const Icon(Icons.comment_outlined, color: orangeAccent, size: 22),
-            const SizedBox(width: 6),
-            const Text(
-              '讨论评论',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: orangeAccent,
-              ),
-            ),
-            const Spacer(),
+            Text('讨论评论', style: theme.textTheme.titleMedium),
             TextButton.icon(
               icon: const Icon(Icons.rate_review_outlined, size: 16),
               label: const Text('写评论'),
@@ -462,31 +451,10 @@ class _CommentPageState extends State<CommentPage>
   }
 
   Widget _buildTabBtn(String label, int tab) {
-    final bool selected = _tab == tab;
-    final Color primary = Theme.of(context).colorScheme.primary;
-    return InkWell(
-      onTap: () => _switchTab(tab),
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected ? primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: selected ? primary : Colors.grey.withValues(alpha: 0.6),
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 13,
-            color: selected
-                ? Theme.of(context).colorScheme.onPrimary
-                : Colors.grey[700],
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
+    return ChoiceChip(
+      label: Text(label),
+      selected: _tab == tab,
+      onSelected: (_) => _switchTab(tab),
     );
   }
 
@@ -599,11 +567,11 @@ class CommentItem extends StatelessWidget {
     final bool initPraised = isOuter
         ? (initiallyPraised || targetComment.isPraise == '1')
         : (targetComment.isPraise == '1' ||
-            praisedIds.contains(targetComment.id));
+              praisedIds.contains(targetComment.id));
     final bool initOpposed = isOuter
         ? (initiallyOpposed || targetComment.isOppose == '1')
         : (targetComment.isOppose == '1' ||
-            opposedIds.contains(targetComment.id));
+              opposedIds.contains(targetComment.id));
 
     return _CommentActionBar(
       key: ValueKey('comment_action_${targetComment.id}'),
@@ -748,9 +716,8 @@ class CommentItem extends StatelessWidget {
               title: const Text('复制评论'),
               onTap: () {
                 Clipboard.setData(ClipboardData(text: comment.content));
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('复制成功！')));
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(const SnackBar(content: Text('复制成功！')));
                 Navigator.pop(ctx);
               },
             ),
@@ -970,9 +937,8 @@ class _CommentActionBarState extends State<_CommentActionBar> {
     final loggedIn = prefs.getBool('loggedin') ?? false;
     if (!loggedIn) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('请先登录后再操作')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请先登录后再操作')));
       return;
     }
 
@@ -1033,9 +999,8 @@ class _CommentActionBarState extends State<_CommentActionBar> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('$actionLabel出错: $e')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$actionLabel出错: $e')));
       }
     } finally {
       if (mounted) {
@@ -1097,8 +1062,9 @@ class _CommentActionBarState extends State<_CommentActionBar> {
                   '$_praiseCount',
                   style: TextStyle(
                     color: praiseColor,
-                    fontWeight:
-                        _isPraised ? FontWeight.bold : FontWeight.normal,
+                    fontWeight: _isPraised
+                        ? FontWeight.bold
+                        : FontWeight.normal,
                   ),
                 ),
               ],
@@ -1124,8 +1090,9 @@ class _CommentActionBarState extends State<_CommentActionBar> {
                   '$_opposeCount',
                   style: TextStyle(
                     color: _isOpposed ? Colors.redAccent : Colors.grey,
-                    fontWeight:
-                        _isOpposed ? FontWeight.bold : FontWeight.normal,
+                    fontWeight: _isOpposed
+                        ? FontWeight.bold
+                        : FontWeight.normal,
                   ),
                 ),
               ],

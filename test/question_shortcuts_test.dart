@@ -91,6 +91,30 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('桌面翻题按钮位于阅读栏两侧，缩窄窗口后保留当前题', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await pumpPage(tester);
+
+    final previous = find.byTooltip('上一题');
+    final next = find.byTooltip('下一题');
+    final title = tester.getRect(find.text('第一题（多选）'));
+    expect(title.center.dx, 640);
+    expect(tester.getRect(previous).right, lessThan(title.left));
+    expect(tester.getRect(next).left, greaterThan(title.right));
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+
+    await tester.binding.setSurfaceSize(const Size(560, 800));
+    await tester.pumpAndSettle();
+    expect(find.text('第二题（多选）'), findsOneWidget);
+    expect(tester.getRect(previous).top, greaterThan(740));
+    await tester.tap(previous);
+    await tester.pumpAndSettle();
+    expect(find.text('第一题（多选）'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant({TargetPlatform.windows}));
+
   testWidgets('左右方向键切换题目', (WidgetTester tester) async {
     await pumpPage(tester);
     expect(find.text('第一题（多选）'), findsOneWidget);
