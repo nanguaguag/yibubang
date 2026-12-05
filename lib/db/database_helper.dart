@@ -276,7 +276,7 @@ class UserDBHelper {
   factory UserDBHelper() => _instance;
   UserDBHelper._internal();
 
-  static const schemaVersion = 25;
+  static const schemaVersion = 26;
   static Database? _database;
 
   Future<Database> get database =>
@@ -601,6 +601,25 @@ class UserDBHelper {
       if (oldVersion < 23 && newVersion >= 23) await ReviewEvents.install(txn);
       if (oldVersion < 24 && newVersion >= 24) await CloudOutbox.install(txn);
       if (oldVersion < 25 && newVersion >= 25) await AiSearchStore.install(txn);
+      if (oldVersion < 26 && newVersion >= 26) {
+        final columns = await _columns(txn, 'YkbBankSyncState');
+        if (columns.isNotEmpty && !columns.contains('manifest_cursor')) {
+          await txn.execute(
+            'ALTER TABLE YkbBankSyncState ADD COLUMN manifest_cursor INTEGER NOT NULL DEFAULT 0',
+          );
+        }
+        if (columns.isNotEmpty && !columns.contains('manifest_partial_json')) {
+          await txn.execute(
+            'ALTER TABLE YkbBankSyncState ADD COLUMN manifest_partial_json TEXT',
+          );
+        }
+        if (columns.isNotEmpty &&
+            !columns.contains('manifest_cursor_identity')) {
+          await txn.execute(
+            'ALTER TABLE YkbBankSyncState ADD COLUMN manifest_cursor_identity TEXT',
+          );
+        }
+      }
       await _createMigrationStateTable(txn);
     });
   }
@@ -762,6 +781,9 @@ class UserDBHelper {
         manifest_hash TEXT NOT NULL DEFAULT '',
         manifest_fetched_at INTEGER NOT NULL DEFAULT 0,
         manifest_json TEXT,
+        manifest_cursor INTEGER NOT NULL DEFAULT 0,
+        manifest_partial_json TEXT,
+        manifest_cursor_identity TEXT,
         pending_json TEXT,
         last_sync_at INTEGER NOT NULL DEFAULT 0,
         last_success_at INTEGER NOT NULL DEFAULT 0,

@@ -248,7 +248,7 @@ void main() {
     });
   });
   test(
-    'user database v24 to v25 preserves answers and installs only AI tables',
+    'upgrading a v24 user database preserves answers and installs AI tables',
     () async {
       SharedPreferences.setMockInitialValues({});
       final previous = await getDatabasesPath();
@@ -268,7 +268,7 @@ void main() {
         await old.setVersion(24);
         await old.close();
         db = await UserDBHelper().database;
-        expect(await db.getVersion(), 25);
+        expect(await db.getVersion(), UserDBHelper.schemaVersion);
         expect(
           (await db.query(
             'Question',
