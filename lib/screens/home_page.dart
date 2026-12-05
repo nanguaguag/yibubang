@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -157,7 +158,11 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Widget _withHomeShortcuts(List<BottomNavItem> items, Widget child) {
+  Widget _withHomeShortcuts(
+    List<BottomNavItem> items,
+    ValueChanged<int> selectFromKeyboard,
+    Widget child,
+  ) {
     int? tabIndex(String id) {
       final index = items.indexWhere((item) => item.id == id);
       return index < 0 ? null : index;
@@ -171,12 +176,7 @@ class _HomePageState extends State<HomePage> {
         ShortcutAction.homeStatistics: tabIndex('statistics'),
         ShortcutAction.homeMyPage: tabIndex('profile'),
       },
-      onSelected: _onItemTapped,
-      onTabActionTriggered: (action) {
-        if (action == ShortcutAction.homeAiSearch) {
-          _aiSearchFocusSignal.value++;
-        }
-      },
+      onSelected: selectFromKeyboard,
       onResumeLastStudy: _resumeLastStudy,
       child: child,
     );
@@ -195,7 +195,11 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Widget _buildTabWidget(String id, {required bool active}) {
+  Widget _buildTabWidget(
+    String id, {
+    required bool active,
+    required bool selected,
+  }) {
     final key = _tabKeys.putIfAbsent(
       id,
       () => GlobalKey(debugLabel: 'tab_$id'),
@@ -205,7 +209,10 @@ class _HomePageState extends State<HomePage> {
         return _KeepAliveTab(
           key: key,
           active: active,
-          child: AiSearchPage(focusInputSignal: _aiSearchFocusSignal),
+          child: ExcludeFocus(
+            excluding: !selected,
+            child: AiSearchPage(focusInputSignal: _aiSearchFocusSignal),
+          ),
         );
       case 'subjects':
         return _KeepAliveTab(
@@ -255,6 +262,20 @@ class _HomePageState extends State<HomePage> {
           });
         }
 
+        final desktopKeyboard = const {
+          TargetPlatform.windows,
+          TargetPlatform.macOS,
+          TargetPlatform.linux,
+        }.contains(defaultTargetPlatform);
+
+        void selectTab(int index, {bool fromKeyboard = false}) {
+          _onItemTapped(index);
+          if ((fromKeyboard || desktopKeyboard) &&
+              validItems[index].id == 'ai_search') {
+            _aiSearchFocusSignal.value++;
+          }
+        }
+
         final destinations = validItems.map((item) {
           return NavigationDestination(
             icon: item.id == 'ai_search'
@@ -286,18 +307,20 @@ class _HomePageState extends State<HomePage> {
             _buildTabWidget(
               validItems[i].id,
               active: !isDesktop || i == clampedIndex,
+              selected: i == clampedIndex,
             ),
         ];
 
         if (isDesktop) {
           return _withHomeShortcuts(
             validItems,
+            (index) => selectTab(index, fromKeyboard: true),
             Scaffold(
               body: Row(
                 children: [
                   NavigationRail(
                     selectedIndex: clampedIndex,
-                    onDestinationSelected: _onItemTapped,
+                    onDestinationSelected: selectTab,
                     groupAlignment: -1.0,
                     labelType: NavigationRailLabelType.all,
                     destinations: railDestinations,
@@ -314,6 +337,7 @@ class _HomePageState extends State<HomePage> {
 
         return _withHomeShortcuts(
           validItems,
+          (index) => selectTab(index, fromKeyboard: true),
           Scaffold(
             body: PageView(
               controller: _pageController,
@@ -322,7 +346,7 @@ class _HomePageState extends State<HomePage> {
             ),
             bottomNavigationBar: NavigationBar(
               selectedIndex: clampedIndex,
-              onDestinationSelected: _onItemTapped,
+              onDestinationSelected: selectTab,
               destinations: destinations,
             ),
           ),

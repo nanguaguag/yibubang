@@ -238,6 +238,53 @@ void main() {
     await screenshot(tester, 'comparison-mobile');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('opening a Windows history session focuses the follow-up input', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      final now = DateTime.now();
+      final session = AiSession(
+        id: 'saved-session',
+        title: '以前的医学会话',
+        createdAt: now,
+        updatedAt: now,
+      );
+      await tester.runAsync(() async {
+        await ai.store.create(session);
+        await ai.store.save(
+          session.id,
+          AiTurn(
+            id: 'previous-turn',
+            question: '之前的问题',
+            answer: '之前的回答',
+            status: 'complete',
+            createdAt: now,
+          ),
+          0,
+          session.title,
+        );
+      });
+      ai.sessions = [session];
+      await mount(tester, width: 1000);
+
+      await tester.tap(find.byTooltip('会话记录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(session.title));
+      final field = find.byKey(const ValueKey('ai_input'));
+      await pumpUntil(
+        tester,
+        () => ai.session?.id == session.id &&
+            tester.widget<TextField>(field).focusNode!.hasFocus,
+      );
+      expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+      expect(ai.turns.single.answer, '之前的回答');
+      await tester.pumpWidget(const SizedBox.shrink());
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets(
     'edit, new conversation and local session deletion work through UI',
     (tester) async {
