@@ -1,10 +1,14 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yibubang/common/request.dart';
 import 'package:yibubang/main.dart' show rootNavigatorKey;
+import 'package:yibubang/screens/my_page.dart' show LoginPage;
 import 'package:yibubang/services/auth_service.dart';
 
 Future<Map<String, dynamic>> _requestExpired({bool promptRelogin = true}) =>
@@ -18,6 +22,37 @@ Future<Map<String, dynamic>> _requestExpired({bool promptRelogin = true}) =>
     );
 
 void main() {
+  testWidgets('remembered login autofills and can be forgotten', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      'ykb_remembered_login': jsonEncode({
+        'account': '13800000000',
+        'password': 'test-password',
+      }),
+    });
+    await tester.pumpWidget(const MaterialApp(home: LoginPage()));
+    await tester.pumpAndSettle();
+
+    final inputs = tester.widgetList<EditableText>(find.byType(EditableText));
+    expect(inputs.map((input) => input.controller.text), [
+      '13800000000',
+      'test-password',
+    ]);
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isTrue,
+    );
+    expect((await SharedPreferences.getInstance()).getBool('loggedin'), isNull);
+
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
+    expect(
+      await const FlutterSecureStorage().read(key: 'ykb_remembered_login'),
+      isNull,
+    );
+  });
   testWidgets('访客请求返回 309 时不提示重新登录', (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(
