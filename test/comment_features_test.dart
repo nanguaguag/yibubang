@@ -679,6 +679,54 @@ void main() {
       expect(find.textContaining('我的评论'), findsNothing);
     });
 
+    testWidgets('评论操作靠右，窄屏换行时不溢出', (tester) async {
+      SharedPreferences.setMockInitialValues({'loggedin': false});
+      await tester.binding.setSurfaceSize(const Size(840, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: CommentPage(
+                  question: Question(id: 'comment-layout', userAnswer: ''),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 100 && find.text('讨论评论').evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(find.text('讨论评论'), findsOneWidget);
+
+      Finder button(String title) => find.ancestor(
+        of: find.text(title),
+        matching: find.byWidgetPredicate((widget) => widget is TextButton),
+      );
+      final page = find.byType(CommentPage);
+      final heading = find.text('讨论评论');
+      final write = button('写评论');
+      final sort = button('四维排序');
+
+      expect(tester.getRect(heading).left, tester.getRect(page).left);
+      expect(tester.getRect(sort).right, tester.getRect(page).right);
+      expect(tester.getRect(write).right, lessThan(tester.getRect(sort).left));
+      expect(tester.getCenter(write).dy, tester.getCenter(sort).dy);
+
+      await tester.binding.setSurfaceSize(const Size(230, 600));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(sort).right, tester.getRect(page).right);
+      expect(tester.getRect(write).right, tester.getRect(page).right);
+      expect(tester.getRect(sort).top, greaterThan(tester.getRect(write).top));
+      expect(tester.takeException(), isNull);
+    });
+
     test('praiseComment 与 opposeComment 支持取消操作并正确同步 SavedComments 与 CloudOutbox',
         () async {
       await testDb.execute('DELETE FROM SavedComments');

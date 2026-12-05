@@ -388,38 +388,48 @@ class _CommentPageState extends State<CommentPage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: 10),
-        Wrap(
-          spacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
+        Row(
           children: [
             Text('讨论评论', style: theme.textTheme.titleMedium),
-            TextButton.icon(
-              icon: const Icon(Icons.rate_review_outlined, size: 16),
-              label: const Text('写评论'),
-              style: TextButton.styleFrom(
-                foregroundColor: theme.colorScheme.secondary,
-                visualDensity: VisualDensity.compact,
+            const SizedBox(width: 12),
+            Expanded(
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 10,
+                runSpacing: 4,
+                children: [
+                  TextButton.icon(
+                    icon: const Icon(Icons.rate_review_outlined, size: 16),
+                    label: const Text('写评论'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: theme.colorScheme.secondary,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () async {
+                      final ok = await showPublishCommentSheet(
+                        context,
+                        question: widget.question,
+                      );
+                      if (ok && mounted) {
+                        await _refreshLocalSaved();
+                      }
+                    },
+                  ),
+                  TextButton.icon(
+                    icon: const Icon(Icons.sort_rounded, size: 17),
+                    label: const Text('四维排序'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: theme.colorScheme.primary,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () => QuestionCommentsPage.open(
+                      context,
+                      question: widget.question,
+                    ),
+                  ),
+                ],
               ),
-              onPressed: () async {
-                final ok = await showPublishCommentSheet(
-                  context,
-                  question: widget.question,
-                );
-                if (ok && mounted) {
-                  await _refreshLocalSaved();
-                }
-              },
-            ),
-            const SizedBox(width: 4),
-            TextButton.icon(
-              icon: const Icon(Icons.sort_rounded, size: 17),
-              label: const Text('四维排序'),
-              style: TextButton.styleFrom(
-                foregroundColor: theme.colorScheme.primary,
-                visualDensity: VisualDensity.compact,
-              ),
-              onPressed: () =>
-                  QuestionCommentsPage.open(context, question: widget.question),
             ),
           ],
         ),
