@@ -17,7 +17,24 @@ import '../common/version_utils.dart';
 class AppUpdateService {
   static final AppUpdateService _instance = AppUpdateService._internal();
   factory AppUpdateService() => _instance;
-  AppUpdateService._internal();
+  AppUpdateService._internal()
+    : _fixtureManifestUri = null,
+      _fixtureCache = null,
+      _fixtureInstall = null;
+
+  /// Run the normal update path with no production endpoints or OS installer.
+  @visibleForTesting
+  AppUpdateService.androidFixture({
+    required Uri manifestUri,
+    required Directory cacheDirectory,
+    required Future<void> Function(String path) install,
+  }) : _fixtureManifestUri = manifestUri,
+       _fixtureCache = cacheDirectory,
+       _fixtureInstall = install;
+
+  final Uri? _fixtureManifestUri;
+  final Directory? _fixtureCache;
+  final Future<void> Function(String path)? _fixtureInstall;
 
   int? _cachedBuildNumber;
   int? get cachedBuildNumber => _cachedBuildNumber;
@@ -58,7 +75,10 @@ class AppUpdateService {
 
     Map<String, dynamic>? manifest;
     // 多源轮询容错：优先使用用户配置的源，若受限或失败自动尝试备用镜像、jsDelivr CDN 与官方直连
-    final candidateUrls = await GitHubProxyConfig.getCandidateManifestUrls();
+    final fixtureManifestUri = _fixtureManifestUri;
+    final candidateUrls = fixtureManifestUri == null
+        ? await GitHubProxyConfig.getCandidateManifestUrls()
+        : [fixtureManifestUri.toString()];
     for (final url in candidateUrls) {
       try {
         manifest = await _fetchManifest(url);
@@ -174,9 +194,11 @@ class AppUpdateService {
     required Map<String, dynamic> updateData,
     required void Function(int received, int? total) onProgress,
   }) async {
+    final isAndroidFixture = _fixtureInstall != null;
     final rawUrl = resolvePlatformDownloadUrl(
       updateData,
       buildNumber: _cachedBuildNumber,
+      isAndroidOverride: isAndroidFixture ? true : null,
     );
     final acceleratedUrl = await GitHubProxyConfig.resolveDownloadUrl(rawUrl);
 
@@ -199,8 +221,8 @@ class AppUpdateService {
           : 'yibubang_v${updateData['latest_app']}$extension';
 
       Directory tempDir;
-      if (Platform.isAndroid) {
-        tempDir = await getTemporaryDirectory();
+      if (isAndroidFixture || Platform.isAndroid) {
+        tempDir = _fixtureCache ?? await getTemporaryDirectory();
       } else {
         tempDir = (await getDownloadsDirectory()) ??
             (await getApplicationDocumentsDirectory());
@@ -223,6 +245,12 @@ class AppUpdateService {
       }
       await sink.flush();
       await sink.close();
+
+      final fixtureInstall = _fixtureInstall;
+      if (fixtureInstall != null) {
+        await fixtureInstall(filePath);
+        return;
+      }
 
       // 如果是 macOS 平台，优先自动解压替换目标 App 并自动平滑重启
       if (Platform.isMacOS) {
