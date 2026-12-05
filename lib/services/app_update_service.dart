@@ -204,7 +204,7 @@ class AppUpdateService {
     );
     final acceleratedUrl = await GitHubProxyConfig.resolveDownloadUrl(rawUrl);
 
-    if (!kIsWeb && Platform.isWindows) {
+    if (!isAndroidFixture && !kIsWeb && Platform.isWindows) {
       await WindowsUpdateInstaller().installRelease(
         Uri.parse(rawUrl),
         downloadUri: Uri.parse(acceleratedUrl),
