@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yibubang/models/chapter.dart';
@@ -10,6 +11,7 @@ import 'package:yibubang/screens/question_detail/question_explain_view.dart';
 import 'package:yibubang/screens/question_detail/question_page_item.dart';
 import 'package:yibubang/screens/question_detail/question_stat_view.dart';
 import 'package:yibubang/screens/typography_settings_page.dart';
+import 'package:yibubang/widgets/question_header_metadata.dart';
 import 'package:yibubang/widgets/reading_layout.dart';
 
 void main() {
@@ -348,5 +350,97 @@ void main() {
     ]) {
       expect(tester.widget<Icon>(find.byIcon(symbol)).color, gold);
     }
+  });
+
+  test(
+    'question type alignment persists independently of body alignment',
+    () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        ReadingLayoutController.prefsKey,
+        '{"textAlign":"center"}',
+      );
+      await layout.load();
+      expect(layout.questionTypeAlign, TextAlign.center);
+      await layout.update(
+        textAlign: TextAlign.left,
+        questionTypeAlign: TextAlign.right,
+      );
+      await layout.load();
+      expect(layout.textAlign, TextAlign.left);
+      expect(layout.questionTypeAlign, TextAlign.right);
+      await layout.reset();
+      expect(layout.questionTypeAlign, TextAlign.left);
+    },
+  );
+
+  testWidgets('question type uses the full reading column at each alignment', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await layout.update(
+      maxWidth: 640,
+      position: ContentPosition.right,
+      textAlign: TextAlign.left,
+      questionTypeAlign: TextAlign.center,
+    );
+    const label = 'A1型题';
+    const progress = '4 / 237';
+    const key = ValueKey('reading-column');
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: ReadingContent(
+            child: QuestionHeaderMetadata(
+              key: key,
+              label: label,
+              progress: progress,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Rect glyphs(String text) {
+      final span = find.descendant(
+        of: find.text(text),
+        matching: find.byType(RichText),
+      );
+      final paragraph = tester.renderObject<RenderParagraph>(span);
+      final box = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: 0, extentOffset: text.length),
+          )
+          .single
+          .toRect();
+      return box.shift(paragraph.localToGlobal(Offset.zero));
+    }
+
+    final column = tester.getRect(find.byKey(key));
+    expect(column.width, 640);
+    expect(glyphs(label).center.dx, closeTo(column.center.dx, 1));
+    expect(glyphs(progress).right, closeTo(column.right, 1));
+    for (final mode in [TextAlign.left, TextAlign.justify]) {
+      await layout.update(questionTypeAlign: mode);
+      await tester.pump();
+      expect(glyphs(label).left, closeTo(column.left, 1));
+      expect(glyphs(progress).right, closeTo(column.right, 1));
+    }
+
+    await layout.update(questionTypeAlign: TextAlign.right);
+    await tester.pump();
+    expect(glyphs(label).right, closeTo(column.right, 1));
+    expect(
+      glyphs(progress).top,
+      greaterThanOrEqualTo(glyphs(label).bottom - 1),
+    );
+    expect(layout.textAlign, TextAlign.left);
+
+    await tester.binding.setSurfaceSize(const Size(180, 640));
+    await layout.update(questionTypeAlign: TextAlign.center);
+    await tester.pump();
+    expect(glyphs(label).center.dx, closeTo(90, 1));
+    expect(tester.takeException(), isNull);
   });
 }

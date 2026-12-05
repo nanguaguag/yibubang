@@ -4,6 +4,7 @@ import '../../common/adaptive_route.dart';
 import '../../models/question.dart';
 import '../../widgets/common/app_network_image.dart';
 import '../../widgets/image_view.dart';
+import '../../widgets/question_header_metadata.dart';
 
 /// 全屏看图路由辅助函数
 void showFullScreenImage(
@@ -37,19 +38,12 @@ class QuestionHeaderView extends StatelessWidget {
   Widget build(BuildContext context) {
     final titleImg = question.titleImg;
     final publicTitle = question.publicTitle;
-    final theme = Theme.of(context);
-    final metadataStyle = theme.textTheme.labelMedium?.copyWith(
-      color: theme.colorScheme.onSurfaceVariant,
-    );
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(child: Text(question.typeLabel, style: metadataStyle)),
-            Text('${index + 1} / $totalCount', style: metadataStyle),
-          ],
+        QuestionHeaderMetadata(
+          label: question.typeLabel,
+          progress: '${index + 1} / $totalCount',
         ),
         const SizedBox(height: 10),
         if (publicTitle != null && publicTitle.isNotEmpty) ...[

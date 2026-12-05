@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../widgets/question_header_metadata.dart';
 import '../widgets/reading_layout.dart';
 
 class TypographySettingsPage extends StatelessWidget {
@@ -60,6 +61,16 @@ class TypographySettingsPage extends StatelessWidget {
               TextAlign.right: '右对齐',
               TextAlign.justify: '两端对齐',
             }, (v) => layout.update(textAlign: v)),
+            _choice<TextAlign>('题型标签对齐', layout.questionTypeAlign, const {
+              TextAlign.left: '左对齐',
+              TextAlign.right: '右对齐',
+              TextAlign.center: '居中对齐',
+              TextAlign.justify: '两端对齐',
+            }, (v) => layout.update(questionTypeAlign: v)),
+            const Padding(
+              padding: EdgeInsets.only(left: 16, right: 16, bottom: 8),
+              child: Text('居中以完整正文栏为准，不受题号影响。单行题型的两端对齐按左对齐显示。'),
+            ),
             _slider(
               '行距',
               layout.lineHeight,
@@ -92,6 +103,11 @@ class TypographySettingsPage extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: const [
+                      QuestionHeaderMetadata(
+                        label: 'A1型题',
+                        progress: '4 / 237',
+                      ),
+                      SizedBox(height: 8),
                       Text(
                         '下列哪项属于牙体硬组织？',
                         style: TextStyle(

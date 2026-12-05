@@ -17,8 +17,19 @@ class ReadingLayoutController extends ChangeNotifier {
   double horizontalInset = 0;
   ContentPosition position = ContentPosition.center;
   TextAlign textAlign = TextAlign.left;
+  TextAlign questionTypeAlign = TextAlign.left;
   double lineHeight = 1.5;
   double letterSpacing = 0;
+
+  static const _alignments = [
+    TextAlign.left,
+    TextAlign.center,
+    TextAlign.right,
+    TextAlign.justify,
+  ];
+
+  static TextAlign? _readAlignment(Object? name) =>
+      _alignments.where((align) => align.name == name).firstOrNull;
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -43,14 +54,9 @@ class ReadingLayoutController extends ChangeNotifier {
             .where((p) => p.name == data['position'])
             .firstOrNull ??
         ContentPosition.center;
-    textAlign =
-        [
-          TextAlign.left,
-          TextAlign.center,
-          TextAlign.right,
-          TextAlign.justify,
-        ].where((p) => p.name == data['textAlign']).firstOrNull ??
-        TextAlign.left;
+    textAlign = _readAlignment(data['textAlign']) ?? TextAlign.left;
+    // Legacy layouts used the body alignment for the type label.
+    questionTypeAlign = _readAlignment(data['questionTypeAlign']) ?? textAlign;
     lineHeight = number('lineHeight', 1.5, 1, 2.2);
     letterSpacing = number('letterSpacing', 0, 0, 3);
     notifyListeners();
@@ -61,6 +67,7 @@ class ReadingLayoutController extends ChangeNotifier {
     double? horizontalInset,
     ContentPosition? position,
     TextAlign? textAlign,
+    TextAlign? questionTypeAlign,
     double? lineHeight,
     double? letterSpacing,
   }) async {
@@ -71,7 +78,10 @@ class ReadingLayoutController extends ChangeNotifier {
       this.horizontalInset = horizontalInset.clamp(0, 80);
     }
     if (position != null) this.position = position;
-    if (textAlign != null) this.textAlign = textAlign;
+    if (_alignments.contains(textAlign)) this.textAlign = textAlign!;
+    if (_alignments.contains(questionTypeAlign)) {
+      this.questionTypeAlign = questionTypeAlign!;
+    }
     if (lineHeight != null && lineHeight.isFinite) {
       this.lineHeight = lineHeight.clamp(1, 2.2);
     }
@@ -87,6 +97,7 @@ class ReadingLayoutController extends ChangeNotifier {
         'horizontalInset': this.horizontalInset,
         'position': this.position.name,
         'textAlign': this.textAlign.name,
+        'questionTypeAlign': this.questionTypeAlign.name,
         'lineHeight': this.lineHeight,
         'letterSpacing': this.letterSpacing,
       }),
@@ -98,6 +109,7 @@ class ReadingLayoutController extends ChangeNotifier {
     horizontalInset: 0,
     position: ContentPosition.center,
     textAlign: TextAlign.left,
+    questionTypeAlign: TextAlign.left,
     lineHeight: 1.5,
     letterSpacing: 0,
   );
