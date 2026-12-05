@@ -134,7 +134,6 @@ class TypographySettingsPage extends StatelessWidget {
               icon: const Icon(Icons.restart_alt),
               label: const Text('恢复默认正文排版'),
             ),
-            const Text('设置自动保存。'),
           ],
         ),
       ),
