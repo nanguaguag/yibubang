@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../models/question.dart';
 import '../../models/question_label.dart';
+import 'question_section_style.dart';
 
 /// 题目标签展示组件
 class QuestionLabelView extends StatefulWidget {
@@ -34,7 +35,6 @@ class _QuestionLabelViewState extends State<QuestionLabelView> {
 
   @override
   Widget build(BuildContext context) {
-    const Color orangeAccent = Color(0xFFB39D6B);
     final theme = Theme.of(context);
 
     return FutureBuilder<List<QuestionLabel>>(
@@ -69,14 +69,18 @@ class _QuestionLabelViewState extends State<QuestionLabelView> {
             const Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Icon(Icons.local_offer_outlined, color: orangeAccent, size: 22),
+                Icon(
+                  Icons.local_offer_outlined,
+                  color: questionSectionGold,
+                  size: 22,
+                ),
                 SizedBox(width: 6),
                 Text(
                   '题目标签',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
-                    color: orangeAccent,
+                    color: questionSectionGold,
                   ),
                 ),
               ],
