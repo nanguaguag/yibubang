@@ -5,7 +5,7 @@ import 'dart:isolate';
 import '../db/user_database_coordinator.dart';
 
 import 'package:flutter/foundation.dart';
-import 'package:archive/archive.dart';
+import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -282,10 +282,15 @@ class QuestionBankRepository {
       'QuestionBank',
       orderBy: 'built_in DESC, name COLLATE NOCASE',
     );
-    return rows.map(QuestionBank.fromMap).toList();
+    return Future.wait(rows.map(QuestionBank.fromMap).map(_resolveBankPath));
   }
 
   Future<QuestionBank?> find(String bankId) async {
+    final bank = await _findStoredBank(bankId);
+    return bank == null ? null : await _resolveBankPath(bank);
+  }
+
+  Future<QuestionBank?> _findStoredBank(String bankId) async {
     final rows = await (await UserDBHelper().database).query(
       'QuestionBank',
       where: 'bank_id = ?',
@@ -293,6 +298,20 @@ class QuestionBankRepository {
       limit: 1,
     );
     return rows.isEmpty ? null : QuestionBank.fromMap(rows.first);
+  }
+
+  Future<QuestionBank> _resolveBankPath(QuestionBank bank) async {
+    if (!bank.isInstalled ||
+        !RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(bank.bankId)) {
+      return bank;
+    }
+    // A restored catalog may contain the absolute path from another device.
+    final currentPath = bank.bankId == 'legacy_combined'
+        ? p.join(await getDatabasesPath(), 'question_data.sqlite')
+        : await _databaseManager.pathFor(bank.bankId);
+    return p.equals(currentPath, bank.localPath)
+        ? bank
+        : bank.copyWith(localPath: currentPath);
   }
 
   Future<String> activeBankId() async {
@@ -372,7 +391,7 @@ class QuestionBankRepository {
         : (entity as Directory).rename(destination);
     var committed = false;
     try {
-      final bank = await find(bankId);
+      final bank = await _findStoredBank(bankId);
       if (bank == null) return;
       if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(bankId)) {
         throw const FormatException('题库标识格式不正确');
@@ -512,21 +531,31 @@ class QuestionBankRepository {
     File? temporaryDatabase;
     try {
       if (extension == '.zip') {
-        final archive = ZipDecoder().decodeBytes(await source.readAsBytes());
-        final candidate = archive.firstWhere(
-          (entry) =>
-              entry.isFile &&
-              p.extension(entry.name).toLowerCase() == '.sqlite',
-          orElse: () => throw const FormatException('ZIP 中没有 SQLite 题库文件'),
-        );
         final temporaryPath = p.join(
           (await _ensureQuestionBankRoot()).path,
           '.import-${DateTime.now().microsecondsSinceEpoch}.sqlite',
         );
         temporaryDatabase = File(temporaryPath);
-        await temporaryDatabase.parent.create(recursive: true);
-        await temporaryDatabase.writeAsBytes(candidate.content as List<int>);
-        databasePath = temporaryPath;
+        final input = InputFileStream(sourcePath);
+        try {
+          final archive = ZipDecoder().decodeBuffer(input);
+          final candidate = archive.firstWhere(
+            (entry) =>
+                entry.isFile &&
+                !entry.isSymbolicLink &&
+                p.extension(entry.name).toLowerCase() == '.sqlite',
+            orElse: () => throw const FormatException('ZIP 中没有 SQLite 题库文件'),
+          );
+          final output = OutputFileStream(temporaryPath);
+          try {
+            candidate.writeContent(output);
+          } finally {
+            output.closeSync();
+          }
+          databasePath = temporaryPath;
+        } finally {
+          input.closeSync();
+        }
       }
       final validation = await validatePath(
         databasePath,
@@ -555,30 +584,32 @@ class QuestionBankRepository {
       Directory? mergeDirectory;
       try {
         final existing = await find(bankId);
-        final mode = existing?.isInstalled == true && onConflict != null
+        final localPath = existing?.isInstalled == true ? existing!.localPath : null;
+        final localValidation = localPath == null
+            ? null
+            : await validatePath(localPath, expectedBankId: bankId);
+        final canMerge = localValidation?.isValid == true;
+        final mode = canMerge && onConflict != null
             ? await onConflict(existing!)
             : BankImportMode.replace;
         if (mode == null) throw BankImportCancelled();
         onInstallReady?.call();
-        final addedCount = existing?.isInstalled == true
+        final addedCount = canMerge
             ? await QuestionBankFileService.countNewQuestions(
-                existing!.localPath,
+                localPath!,
                 databasePath,
               )
             : (metadata['question_count'] as num?)?.toInt() ?? 0;
         if (mode == BankImportMode.merge) {
-          final localValidation = await validatePath(existing!.localPath);
-          if (!localValidation.isValid ||
-              localValidation.metadata?['identity_id'] !=
-                  metadata['identity_id']) {
+          if (localValidation?.metadata?['identity_id'] != metadata['identity_id']) {
             throw const FormatException('题库所属学科不一致，无法增量合并');
           }
           mergeDirectory = await Directory.systemTemp.createTemp('bank-merge-');
           final merged = await QuestionBankFileService.merge(
-            localPath: existing.localPath,
+            localPath: localPath!,
             incomingPath: databasePath,
             temporaryDirectory: mergeDirectory,
-            version: QuestionBankFileService.nextVersion(existing.version),
+            version: QuestionBankFileService.nextVersion(existing!.version),
           );
           databasePath = merged.path;
           final mergedValidation = await validatePath(
