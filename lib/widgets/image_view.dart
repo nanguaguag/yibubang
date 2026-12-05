@@ -1,4 +1,5 @@
 import 'dart:io' show Platform, File;
+import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/gestures.dart';
@@ -304,6 +305,24 @@ class _FullScreenImageViewState extends State<FullScreenImageView> {
     stream.removeListener(listener);
   }
 
+  void _handleWheel(PointerSignalEvent event, Size viewport) {
+    if (event is! PointerScrollEvent ||
+        event.kind != PointerDeviceKind.mouse ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        _isCurrentPageFailed ||
+        _searchingTextbook) {
+      return;
+    }
+    final delta = event.scrollDelta;
+    if (!delta.dy.isFinite || delta.dy.abs() <= delta.dx.abs()) return;
+
+    // Preserve horizontal page navigation and leave pinch events to PhotoView.
+    final steps = (-delta.dy / 100).clamp(-4.0, 4.0);
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      _zoomImage(viewport, math.pow(_zoomStep, steps).toDouble());
+    });
+  }
+
   KeyEventResult _handleZoomKey(KeyEvent event, Size viewport) {
     if ((event is! KeyDownEvent && event is! KeyRepeatEvent) ||
         ModalRoute.of(context)?.isCurrent != true ||
@@ -482,60 +501,66 @@ class _FullScreenImageViewState extends State<FullScreenImageView> {
       body: Stack(
         children: [
           LayoutBuilder(
-            builder: (context, constraints) => Focus(
-              autofocus: true,
-              onKeyEvent: (_, event) =>
-                  _handleZoomKey(event, constraints.biggest),
-              child: GestureDetector(
-                onTap: _isCurrentPageFailed
-                    ? null
-                    : () => Navigator.pop(context),
-                onSecondaryTapUp: (details) =>
-                    _showImageMenu(anchor: details.globalPosition),
-                onLongPressDown: (details) => _longPressDevice = details.kind,
-                onLongPress: () {
-                  if (_longPressDevice == PointerDeviceKind.touch ||
-                      _longPressDevice == PointerDeviceKind.stylus ||
-                      _longPressDevice == PointerDeviceKind.invertedStylus) {
-                    _showImageMenu();
-                  }
-                },
-                child: PhotoViewGallery.builder(
-                  itemCount: widget.imageUrls.length,
-                  pageController: _pageController,
-                  onPageChanged: (idx) => setState(() => _currentIndex = idx),
-                  builder: (context, index) {
-                    final url = widget.imageUrls[index].trim();
-                    if (_failedPages.contains(index) || url.isEmpty) {
-                      return PhotoViewGalleryPageOptions.customChild(
-                        disableGestures: true,
-                        child: _buildFailureView(context, index),
-                      );
+            builder: (context, constraints) => Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerSignal: (event) =>
+                  _handleWheel(event, constraints.biggest),
+              child: Focus(
+                autofocus: true,
+                onKeyEvent: (_, event) =>
+                    _handleZoomKey(event, constraints.biggest),
+                child: GestureDetector(
+                  onTap: _isCurrentPageFailed
+                      ? null
+                      : () => Navigator.pop(context),
+                  onSecondaryTapUp: (details) =>
+                      _showImageMenu(anchor: details.globalPosition),
+                  onLongPressDown: (details) => _longPressDevice = details.kind,
+                  onLongPress: () {
+                    if (_longPressDevice == PointerDeviceKind.touch ||
+                        _longPressDevice == PointerDeviceKind.stylus ||
+                        _longPressDevice == PointerDeviceKind.invertedStylus) {
+                      _showImageMenu();
                     }
-                    final retryToken = _retryTokens[index] ?? 0;
-                    final page = _pages.putIfAbsent(
-                      (index, retryToken),
-                      () => (
-                        provider: _getImageProvider(url),
-                        controller: PhotoViewController(),
-                      ),
-                    );
-                    return PhotoViewGalleryPageOptions(
-                      key: ValueKey('gallery_${index}_$retryToken'),
-                      imageProvider: page.provider,
-                      controller: page.controller,
-                      minScale: PhotoViewComputedScale.contained,
-                      maxScale:
-                          PhotoViewComputedScale.covered * _maxCoverMultiplier,
-                      errorBuilder: (context, error, stackTrace) {
-                        _markPageFailed(index);
-                        return _buildFailureView(context, index);
-                      },
-                    );
                   },
-                  scrollPhysics: const BouncingScrollPhysics(),
-                  backgroundDecoration: const BoxDecoration(
-                    color: Colors.black,
+                  child: PhotoViewGallery.builder(
+                    itemCount: widget.imageUrls.length,
+                    pageController: _pageController,
+                    onPageChanged: (idx) => setState(() => _currentIndex = idx),
+                    builder: (context, index) {
+                      final url = widget.imageUrls[index].trim();
+                      if (_failedPages.contains(index) || url.isEmpty) {
+                        return PhotoViewGalleryPageOptions.customChild(
+                          disableGestures: true,
+                          child: _buildFailureView(context, index),
+                        );
+                      }
+                      final retryToken = _retryTokens[index] ?? 0;
+                      final page = _pages.putIfAbsent(
+                        (index, retryToken),
+                        () => (
+                          provider: _getImageProvider(url),
+                          controller: PhotoViewController(),
+                        ),
+                      );
+                      return PhotoViewGalleryPageOptions(
+                        key: ValueKey('gallery_${index}_$retryToken'),
+                        imageProvider: page.provider,
+                        controller: page.controller,
+                        minScale: PhotoViewComputedScale.contained,
+                        maxScale:
+                            PhotoViewComputedScale.covered *
+                            _maxCoverMultiplier,
+                        errorBuilder: (context, error, stackTrace) {
+                          _markPageFailed(index);
+                          return _buildFailureView(context, index);
+                        },
+                      );
+                    },
+                    scrollPhysics: const BouncingScrollPhysics(),
+                    backgroundDecoration: const BoxDecoration(
+                      color: Colors.black,
+                    ),
                   ),
                 ),
               ),

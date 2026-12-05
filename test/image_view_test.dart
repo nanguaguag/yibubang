@@ -8,7 +8,7 @@ import 'package:photo_view/photo_view.dart';
 import 'package:yibubang/widgets/image_view.dart';
 
 void main() {
-  testWidgets('mouse context menu, touch hold, and keyboard zoom', (
+  testWidgets('mouse and keyboard zoom, trackpad pinch and context menus', (
     tester,
   ) async {
     final file = File('assets/icon/icon.png');
@@ -75,5 +75,35 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
     await tester.pump();
     expect(controller.scale!, closeTo(fitScale, 0.00001));
+
+    Future<void> wheel(Offset delta) async {
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          kind: PointerDeviceKind.mouse,
+          position: position,
+          scrollDelta: delta,
+        ),
+      );
+      await tester.pump();
+    }
+
+    await wheel(const Offset(0, 100));
+    expect(controller.scale!, closeTo(fitScale, 0.00001));
+    await wheel(const Offset(0, -100));
+    expect(controller.scale!, closeTo(enlarged, 0.00001));
+    await wheel(const Offset(100, -20));
+    expect(controller.scale!, closeTo(enlarged, 0.00001));
+    await wheel(const Offset(0, 100));
+    expect(controller.scale!, closeTo(fitScale, 0.00001));
+
+    final trackpad = await tester.createGesture(
+      kind: PointerDeviceKind.trackpad,
+    );
+    await trackpad.panZoomStart(position);
+    await trackpad.panZoomUpdate(position, scale: 1.25);
+    await trackpad.panZoomUpdate(position, scale: 1.5);
+    await trackpad.panZoomEnd();
+    await tester.pumpAndSettle();
+    expect(controller.scale!, greaterThan(fitScale));
   });
 }
