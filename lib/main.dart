@@ -1,3 +1,4 @@
+import 'services/sync_cancellation.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -12,6 +13,7 @@ import 'common/app_shapes.dart';
 import 'common/app_strings.dart';
 import 'common/shortcut_config.dart';
 import 'db/settings.dart';
+import 'db/durable_sync_queue.dart';
 import 'repositories/question_bank_repository.dart';
 import 'widgets/reading_layout.dart';
 import 'services/auth_service.dart';
@@ -95,6 +97,7 @@ Future main() async {
   await ThemeController.instance.recoverTheme();
   await FontController.instance.load();
   debugPrint('[startup] initSettings 完成(${swStartup.elapsedMilliseconds}ms)');
+  WidgetsBinding.instance.addObserver(_SyncLifecycle());
   runApp(const Yibubang());
   debugPrint('[startup] runApp 完成(${swStartup.elapsedMilliseconds}ms)');
 
@@ -114,7 +117,7 @@ Future<void> _initializeQuestionBank() async {
     final syncService = CloudSyncService.instance;
     await syncService.init();
     if (syncService.isConfigured && syncService.autoSync) {
-      unawaited(syncService.sync());
+      unawaited(syncService.sync(automatic: true));
     }
 
     // 后台静默处理医考帮离线同步队列
@@ -142,44 +145,116 @@ Future<void> _checkAuthThenPull() async {
   }
 }
 
+class _SyncLifecycle with WidgetsBindingObserver {
+  _SyncLifecycle() {
+    SyncCancellation.settingsChanged.listen((change) {
+      if (change.key == YkbBankSmartSyncService.keyEnabled) {
+        _silentSmartSyncTimer?.cancel();
+        if (change.enabled && SyncCancellation.foreground) {
+          unawaited(_silentBankSmartSync());
+        }
+      }
+      if (change.enabled && SyncCancellation.foreground) {
+        if ({
+          'sync_answers_to_ykb',
+          'sync_cut_to_ykb',
+          'sync_redo_to_ykb',
+        }.contains(change.key)) {
+          unawaited(YkbSyncService.instance.processQueue());
+        }
+        if (change.key == 'sync_notes_to_ykb') {
+          unawaited(NoteService.instance.processQueue());
+        }
+      }
+    });
+  }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final resumed = state == AppLifecycleState.resumed;
+    SyncCancellation.setForeground(resumed);
+    _silentSmartSyncTimer?.cancel();
+    if (!resumed) {
+      _silentSmartSyncRequested = false;
+      DurableSyncQueue.cancelWakeups();
+    } else {
+      unawaited(_silentBankSmartSync());
+      unawaited(YkbSyncService.instance.processQueue());
+      unawaited(NoteService.instance.processQueue());
+    }
+  }
+}
+
 Timer? _silentSmartSyncTimer;
+bool _silentSmartSyncRunning = false;
+bool _silentSmartSyncRequested = false;
 
 /// 静默执行一批题库智能增量同步；未完成时按实际剩余/退避时长续传。
 Future<void> _silentBankSmartSync() async {
+  if (_silentSmartSyncRunning) {
+    _silentSmartSyncRequested = true;
+    return;
+  }
+  _silentSmartSyncRunning = true;
   try {
-    final prefs = await SharedPreferences.getInstance();
-    if (!(prefs.getBool('loggedin') ?? false)) return;
-    if (!(prefs.getBool('sync_bank_smart_enabled') ?? true)) {
-      return;
-    }
-    // 启动/续传之间加随机间隔，避免首屏和做题记录拉取同时打网络。
-    await Future.delayed(Duration(seconds: 15 + Random().nextInt(20)));
-    // 应用切入后台时暂停静默续传，避免后台争抢资源或被系统强杀
-    final lifecycle = WidgetsBinding.instance.lifecycleState;
-    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
-      return;
-    }
-    final result = await YkbBankSmartSyncService.instance.run(
-      deferInstallIfMore: true,
+    final task = SyncCancellation(
+      settings: {YkbBankSmartSyncService.keyEnabled},
     );
-    debugPrint('[ykb-smart-sync] ${result.summary}');
-    if (result.permanentStop) return;
-    Duration? nextDelay;
-    if (result.retryAfterMs != null && result.retryAfterMs! > 0) {
-      // 尊重退避时长，不再每 4 分钟无效轮询唤醒
-      final ms = max(result.retryAfterMs!, const Duration(minutes: 4).inMilliseconds);
-      nextDelay = Duration(milliseconds: ms);
-    } else if (result.isSuccess && result.remainingChapters > 0) {
-      nextDelay = const Duration(minutes: 4);
-    }
-    if (nextDelay != null) {
-      _silentSmartSyncTimer?.cancel();
-      _silentSmartSyncTimer = Timer(nextDelay, () {
-        unawaited(_silentBankSmartSync());
-      });
-    }
+    await task.run(_runSilentBankSmartSync);
+  } on SyncCancelled {
+    // 保留断点，重新启用或回到前台后继续。
   } catch (e) {
     debugPrint('[ykb-smart-sync] silent error: $e');
+  } finally {
+    _silentSmartSyncRunning = false;
+    if (_silentSmartSyncRequested) {
+      _silentSmartSyncRequested = false;
+      if (SyncCancellation.foreground) {
+        scheduleMicrotask(() => unawaited(_silentBankSmartSync()));
+      }
+    }
+  }
+}
+
+Future<void> _runSilentBankSmartSync() async {
+  final prefs = await SharedPreferences.getInstance();
+  if (!(prefs.getBool('loggedin') ?? false)) return;
+  if (!(prefs.getBool('sync_bank_smart_enabled') ?? true)) {
+    return;
+  }
+  // 启动/续传之间加随机间隔，避免首屏和做题记录拉取同时打网络。
+  await SyncCancellation.current!.delay(
+    Duration(seconds: 15 + Random().nextInt(20)),
+  );
+  // 应用切入后台时暂停静默续传，避免后台争抢资源或被系统强杀
+  if (!(prefs.getBool('loggedin') ?? false) ||
+      !(prefs.getBool('sync_bank_smart_enabled') ?? true)) {
+    return;
+  }
+  final lifecycle = WidgetsBinding.instance.lifecycleState;
+  if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+    return;
+  }
+  final result = await YkbBankSmartSyncService.instance.run(
+    deferInstallIfMore: true,
+  );
+  debugPrint('[ykb-smart-sync] ${result.summary}');
+  if (result.permanentStop) return;
+  Duration? nextDelay;
+  if (result.retryAfterMs != null && result.retryAfterMs! > 0) {
+    // 尊重退避时长，不再每 4 分钟无效轮询唤醒
+    final ms = max(
+      result.retryAfterMs!,
+      const Duration(minutes: 4).inMilliseconds,
+    );
+    nextDelay = Duration(milliseconds: ms);
+  } else if (result.isSuccess && result.remainingChapters > 0) {
+    nextDelay = const Duration(minutes: 4);
+  }
+  if (nextDelay != null) {
+    _silentSmartSyncTimer?.cancel();
+    _silentSmartSyncTimer = Timer(nextDelay, () {
+      unawaited(_silentBankSmartSync());
+    });
   }
 }
 

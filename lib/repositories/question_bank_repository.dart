@@ -1,3 +1,5 @@
+import '../services/sync_cancellation.dart';
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -94,19 +96,19 @@ class QuestionBankRepository {
   Future<void>? _activeBankInitFuture;
   final Set<String> _initializedBankIds = {};
   final Set<String> _installing = {};
+  final Map<String, Future<void>> _recovering = {};
+  final Map<String, Future<void>> _initializingBanks = {};
 
   /// 启动期优先就绪当前活跃题库（按需懒加载，避免冷启动全量校验阻塞首屏交互）。
   Future<void> initializeActiveBank({String? bankId}) {
     if (_initializationFuture != null) {
       return _activeBankInitFuture ?? _initializationFuture!;
     }
-    return _activeBankInitFuture ??= _initializeActiveBankInternal(bankId).catchError((
-      Object error,
-      StackTrace stackTrace,
-    ) {
-      _activeBankInitFuture = null;
-      Error.throwWithStackTrace(error, stackTrace);
-    });
+    return _activeBankInitFuture ??= _initializeActiveBankInternal(bankId)
+        .catchError((Object error, StackTrace stackTrace) {
+          _activeBankInitFuture = null;
+          Error.throwWithStackTrace(error, stackTrace);
+        });
   }
 
   Future<void> _initializeActiveBankInternal(String? targetBankId) async {
@@ -117,10 +119,15 @@ class QuestionBankRepository {
     String activeId = targetBankId ?? '';
     if (activeId.isEmpty) {
       final prefs = await SharedPreferences.getInstance();
-      activeId = prefs.getString('activeBankId') ?? QuestionBankDefaults.dental.bankId;
+      activeId =
+          prefs.getString('activeBankId') ?? QuestionBankDefaults.dental.bankId;
+    }
+    if (RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(activeId)) {
+      await _recoverInstallation(userDb, activeId);
     }
 
-    final spec = QuestionBankDefaults.byId(activeId) ?? QuestionBankDefaults.dental;
+    final spec =
+        QuestionBankDefaults.byId(activeId) ?? QuestionBankDefaults.dental;
     if (!_initializedBankIds.contains(spec.bankId)) {
       await _initSingleBank(spec, userDb, now);
     }
@@ -146,6 +153,26 @@ class QuestionBankRepository {
     Database userDb,
     int now,
   ) async {
+    if (_initializedBankIds.contains(spec.bankId)) return;
+    final future = _initializingBanks.putIfAbsent(
+      spec.bankId,
+      () => _initSingleBankInternal(spec, userDb, now),
+    );
+    try {
+      await future;
+    } finally {
+      if (identical(_initializingBanks[spec.bankId], future)) {
+        _initializingBanks.remove(spec.bankId);
+      }
+    }
+  }
+
+  Future<void> _initSingleBankInternal(
+    QuestionBankSpec spec,
+    Database userDb,
+    int now,
+  ) async {
+    await _recoverInstallation(userDb, spec.bankId);
     final swBank = Stopwatch()..start();
     final path = await _databaseManager.pathFor(spec.bankId);
     final backupPath = '$path.bak';
@@ -214,6 +241,15 @@ class QuestionBankRepository {
     await _backupLegacyFiles();
     final userDb = await UserDBHelper().database;
     final now = DateTime.now().millisecondsSinceEpoch;
+    final root = Directory(await _databaseManager.rootPath);
+    if (await root.exists()) {
+      await for (final entry in root.list()) {
+        final id = p.basename(entry.path);
+        if (entry is Directory && RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(id)) {
+          await _recoverInstallation(userDb, id);
+        }
+      }
+    }
     final swTotal = Stopwatch()..start();
     for (final spec in QuestionBankDefaults.all) {
       if (_initializedBankIds.contains(spec.bankId)) {
@@ -261,6 +297,60 @@ class QuestionBankRepository {
       'error': '',
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     debugPrint('[bank-scan] 题库目录初始化总耗时 ${swTotal.elapsedMilliseconds}ms');
+  }
+
+  Future<void> _recoverInstallation(Database db, String bankId) async {
+    final future = _recovering.putIfAbsent(
+      bankId,
+      () => _recoverInstallationInternal(db, bankId),
+    );
+    try {
+      await future;
+    } finally {
+      if (identical(_recovering[bankId], future)) _recovering.remove(bankId);
+    }
+  }
+
+  Future<void> _recoverInstallationInternal(Database db, String bankId) async {
+    final targetPath = await _databaseManager.pathFor(bankId);
+    final journal = File('$targetPath.install.json');
+    if (!await journal.exists()) return;
+    final state = jsonDecode(await journal.readAsString()) as Map;
+    final rows = await db.query(
+      'QuestionBank',
+      columns: ['content_hash'],
+      where: 'bank_id=?',
+      whereArgs: [bankId],
+    );
+    final committed =
+        rows.isNotEmpty && rows.single['content_hash'] == state['hash'];
+    final target = File(targetPath);
+    final backup = File('$targetPath.bak');
+    if (committed) {
+      if (!await target.exists() ||
+          await _computeFileSha256InIsolate(targetPath) != state['hash']) {
+        throw StateError('已提交题库文件缺失或损坏，请恢复备份');
+      }
+    } else if (state['had_original'] == true) {
+      final baseHash = state['base_hash'] as String?;
+      final targetIsOriginal =
+          await target.exists() &&
+          baseHash != null &&
+          await _computeFileSha256InIsolate(targetPath) == baseHash;
+      if (!targetIsOriginal) {
+        if (!await backup.exists() ||
+            (baseHash != null &&
+                await _computeFileSha256InIsolate(backup.path) != baseHash)) {
+          throw StateError('题库安装恢复失败，原始备份缺失或不匹配');
+        }
+        if (await target.exists()) await target.delete();
+        // 保留备份，恢复中断后可以重复执行。
+        await backup.copy(targetPath);
+      }
+    } else if (await target.exists()) {
+      await target.delete();
+    }
+    await journal.delete();
   }
 
   Future<void> _backupLegacyFiles() async {
@@ -504,6 +594,8 @@ class QuestionBankRepository {
     VoidCallback? onInstallReady,
     Future<BankImportMode?> Function(QuestionBank existing)? onConflict,
     Set<String>? affectedChapterIds,
+    String? expectedBaseHash,
+    Future<void> Function(Transaction tx, QuestionBank bank)? onInstalled,
   }) async {
     final source = File(sourcePath);
     if (!await source.exists()) throw const FormatException('选择的文件不存在');
@@ -607,8 +699,11 @@ class QuestionBankRepository {
           historyAction: existing?.isInstalled == true ? '更新题库' : '创建/导入',
           addedCount: addedCount,
           upstream: upstream,
-          validatedSourceHash: sourceHash ?? await _computeFileSha256InIsolate(databasePath),
+          validatedSourceHash:
+              sourceHash ?? await _computeFileSha256InIsolate(databasePath),
           affectedChapterIds: affectedChapterIds,
+          expectedBaseHash: expectedBaseHash,
+          onInstalled: onInstalled,
         );
         return installed;
       } finally {
@@ -635,6 +730,8 @@ class QuestionBankRepository {
     bool merged = false,
     String? validatedSourceHash,
     Set<String>? affectedChapterIds,
+    String? expectedBaseHash,
+    Future<void> Function(Transaction tx, QuestionBank bank)? onInstalled,
   }) async {
     final bankId = metadata['bank_id'] as String;
     if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(bankId)) {
@@ -654,6 +751,7 @@ class QuestionBankRepository {
     late final int fileSize;
     try {
       if (await staging.exists()) await staging.delete();
+      await SyncCancellation.checkpoint();
       await File(sourcePath).copy(stagingPath);
       fileSize = await staging.length();
       hash = await _computeFileSha256InIsolate(stagingPath);
@@ -694,13 +792,32 @@ class QuestionBankRepository {
       resolvedVersion = metadata['version'] as String? ?? '1.0.0';
     }
 
-    return UserDatabaseCoordinator.instance.run(() async {
+    final cancellation = SyncCancellation.current;
+    await cancellation?.check();
+    final installed = await UserDatabaseCoordinator.instance.run(() async {
+      await cancellation?.check();
+      if (expectedBaseHash != null &&
+          (await find(bankId))?.contentHash != expectedBaseHash) {
+        throw StateError('题库基线已变化，暂存内容保留以便重新核验');
+      }
       await _databaseManager.closeBank(bankId);
       await DatabaseHelper().close();
 
       final target = File(targetPath);
       var hadBackup = false;
       Database? attachedDb;
+      var committed = false;
+      var targetPublished = false;
+      final journal = File('$targetPath.install.json');
+      await File('${journal.path}.tmp').writeAsString(
+        jsonEncode({
+          'hash': hash,
+          'base_hash': (await find(bankId))?.contentHash,
+          'had_original': await target.exists(),
+        }),
+        flush: true,
+      );
+      await File('${journal.path}.tmp').rename(journal.path);
       try {
         if (await target.exists()) {
           if (await File(backupPath).exists()) await File(backupPath).delete();
@@ -708,6 +825,7 @@ class QuestionBankRepository {
           hadBackup = true;
         }
         await staging.rename(targetPath);
+        targetPublished = true;
 
         final userDb = await UserDBHelper().database;
         await userDb.execute('ATTACH DATABASE ? AS install_bank', [targetPath]);
@@ -767,7 +885,8 @@ class QuestionBankRepository {
             'action': historyAction,
             'version': bank.version,
             'added': addedCount,
-            'question_count': (metadata['question_count'] as num?)?.toInt() ?? 0,
+            'question_count':
+                (metadata['question_count'] as num?)?.toInt() ?? 0,
           });
           // A full rebuild may move courses from the former root to their actual
           // leaf identities. Preserve choices when the old ownership disappeared.
@@ -791,20 +910,25 @@ class QuestionBankRepository {
             alias: 'install_bank',
             affectedChapterIds: affectedChapterIds,
           );
+          await onInstalled?.call(txn, bank);
         });
+        committed = true;
+        if (await journal.exists()) await journal.delete();
         return bank;
       } catch (error) {
+        if (committed) rethrow;
         if (attachedDb != null) {
           await attachedDb.execute('DETACH DATABASE install_bank');
           attachedDb = null;
         }
         // 目录记录写入失败或进程在替换阶段失败时，尽量恢复旧文件。
-        if (await target.exists()) await target.delete();
+        if (targetPublished && await target.exists()) await target.delete();
         final backup = File(backupPath);
         if (hadBackup && await backup.exists()) {
           await backup.rename(targetPath);
         }
         if (await staging.exists()) await staging.delete();
+        if (await journal.exists()) await journal.delete();
         rethrow;
       } finally {
         if (attachedDb != null) {
@@ -812,6 +936,13 @@ class QuestionBankRepository {
         }
       }
     });
+    // 校验凭据只缓存已验证源的同哈希副本；缓存失败不回滚已经提交的安装。
+    try {
+      await _databaseManager.rememberValidatedCopy(targetPath, metadata);
+    } catch (error) {
+      debugPrint('[bank-install] 校验缓存写入失败：$error');
+    }
+    return installed;
   }
 
   Future<void> registerRemoteEntries(List<Map<String, dynamic>> entries) async {

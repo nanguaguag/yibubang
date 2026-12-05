@@ -559,7 +559,7 @@ class _QuestionGridPageState extends State<QuestionGridPage> {
                 _refreshPage();
                 if (CloudSyncService.instance.isConfigured &&
                     CloudSyncService.instance.autoSync) {
-                  unawaited(CloudSyncService.instance.sync());
+                  unawaited(CloudSyncService.instance.sync(automatic: true));
                 }
               },
               child: const Text("确认"),
@@ -643,7 +643,7 @@ class _QuestionGridPageState extends State<QuestionGridPage> {
                 _refreshPage();
                 if (CloudSyncService.instance.isConfigured &&
                     CloudSyncService.instance.autoSync) {
-                  unawaited(CloudSyncService.instance.sync());
+                  unawaited(CloudSyncService.instance.sync(automatic: true));
                 }
               },
               child: Text("确认"),

@@ -1,7 +1,7 @@
+import '../services/sync_cancellation.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'database_helper.dart';
@@ -118,11 +118,39 @@ class DurableSyncQueue {
     return false;
   }
 
+  static Set<String> _settings(String table, Map<String, dynamic> row) {
+    if (table == 'NoteSyncQueue') return {'sync_notes_to_ykb'};
+    return switch (row['type']) {
+      'answer' => {'sync_answers_to_ykb'},
+      'cut' => {'sync_cut_to_ykb'},
+      'redo_chapter' => {'sync_redo_to_ykb'},
+      _ => <String>{},
+    };
+  }
+
+  static Future<String> _eligible(String table, String? onlyId) async {
+    if (onlyId != null) return '';
+    final prefs = await SharedPreferences.getInstance();
+    if (table == 'NoteSyncQueue') {
+      return prefs.getBool('sync_notes_to_ykb') == false ? ' AND 0' : '';
+    }
+    return [
+      if ((prefs.getBool('sync_answers_to_ykb') ??
+              prefs.getBool('questionUpload')) ==
+          false)
+        " AND type!='answer'",
+      if (prefs.getBool('sync_cut_to_ykb') == false) " AND type!='cut'",
+      if (prefs.getBool('sync_redo_to_ykb') == false)
+        " AND type!='redo_chapter'",
+    ].join();
+  }
+
   static Future<bool> run(
     String table,
     Future<bool> Function(Map<String, dynamic>) execute, {
     String? onlyId,
   }) async {
+    if (onlyId == null && !SyncCancellation.foreground) return false;
     if (_busy.contains(table)) {
       _requested.add(table);
       return false;
@@ -130,16 +158,19 @@ class DurableSyncQueue {
     _busy.add(table);
     _wake.remove(table)?.cancel();
     var completed = false;
+    final budget = Stopwatch()..start();
     try {
       while (true) {
+        if (onlyId == null && !SyncCancellation.foreground) break;
         final account = await owner();
         if (account.isEmpty) break;
         final db = await UserDBHelper().database;
         _requested.remove(table);
+        final eligible = await _eligible(table, onlyId);
         final rows = await db.query(
           table,
           where:
-              "owner_user_id=? AND queue_state='pending' AND next_attempt_at<=?${onlyId == null ? '' : ' AND id=?'}",
+              "owner_user_id=? AND queue_state='pending' AND next_attempt_at<=?$eligible${onlyId == null ? '' : ' AND id=?'}",
           whereArgs: [
             account,
             DateTime.now().millisecondsSinceEpoch,
@@ -150,7 +181,19 @@ class DurableSyncQueue {
         );
         if (rows.isEmpty) break;
         for (final row in rows) {
+          if (budget.elapsedMilliseconds >= 2000) break;
           if (await owner() != account) break;
+          final task = SyncCancellation(
+            settings: onlyId == null ? _settings(table, row) : {},
+            automatic: onlyId == null,
+            owner: account,
+            loggedIn: true,
+          );
+          try {
+            await task.check();
+          } on SyncCancelled {
+            continue;
+          }
           // 先持久化发包状态；进程被杀后保留为待人工核对，不盲目重复非幂等操作。
           await db.update(
             table,
@@ -162,10 +205,21 @@ class DurableSyncQueue {
           Object? caughtError;
           String? error;
           try {
-            success = await execute(Map<String, dynamic>.from(row));
+            success = await task.run(
+              () => execute(Map<String, dynamic>.from(row)),
+            );
           } catch (e) {
             caughtError = e;
             error = e.toString();
+          }
+          if (caughtError is SyncCancelled && !caughtError.requestSent) {
+            await db.update(
+              table,
+              {'queue_state': 'pending', 'last_error': null},
+              where: 'id=? AND owner_user_id=? AND payload IS ?',
+              whereArgs: [row['id'], account, row['payload']],
+            );
+            continue;
           }
           // 同 id 的新 payload 不能被旧请求的确认/失败清掉。
           final where = 'id=? AND owner_user_id=? AND payload IS ?';
@@ -225,21 +279,23 @@ class DurableSyncQueue {
             );
           }
         }
-        if (onlyId != null) break;
+        if (onlyId != null || budget.elapsedMilliseconds >= 2000) break;
+        await Future<void>.delayed(Duration.zero);
       }
     } finally {
       try {
         final account = await owner();
-        if (account.isNotEmpty) {
+        if (account.isNotEmpty && SyncCancellation.foreground) {
           final db = await UserDBHelper().database;
+          final eligible = await _eligible(table, onlyId);
           final rows = await db.rawQuery(
-            "SELECT MIN(next_attempt_at) AS due FROM $table WHERE owner_user_id=? AND queue_state='pending'",
+            "SELECT MIN(next_attempt_at) AS due FROM $table WHERE owner_user_id=? AND queue_state='pending'$eligible",
             [account],
           );
           final due = rows.single['due'] as int?;
           if (due != null) {
             final wait = (due - DateTime.now().millisecondsSinceEpoch).clamp(
-              0,
+              250,
               3600000,
             );
             _wake[table] = Timer(
@@ -248,7 +304,7 @@ class DurableSyncQueue {
             );
           }
         }
-        if (_requested.remove(table)) {
+        if (_requested.remove(table) && SyncCancellation.foreground) {
           _wake.remove(table)?.cancel();
           _wake[table] = Timer(
             Duration.zero,
@@ -262,7 +318,7 @@ class DurableSyncQueue {
     return completed;
   }
 
-  @visibleForTesting
+  /// 前后台切换仅撤销定时唤醒，不删除持久化义务。
   static void cancelWakeups() {
     for (final timer in _wake.values) {
       timer.cancel();

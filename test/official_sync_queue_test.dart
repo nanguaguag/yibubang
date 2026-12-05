@@ -11,6 +11,7 @@ import 'package:yibubang/db/durable_sync_queue.dart';
 import 'package:yibubang/services/ykb_sync_service.dart';
 import 'package:yibubang/services/note_service.dart';
 import 'package:yibubang/common/request.dart';
+import 'package:yibubang/services/sync_cancellation.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,6 +35,39 @@ void main() {
     await dir.delete(recursive: true);
     await databaseFactory.setDatabasesPath(previous);
   });
+  test('关闭开关保留旧队列；运行中关闭在 ACK 后停止下一条', () async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final id in ['one', 'two']) {
+      await db.insert('YkbSyncQueue', {
+        'id': id,
+        'type': 'answer',
+        'payload': '{}',
+        'created_at': 1,
+        'owner_user_id': 'u',
+      });
+    }
+    // 老账号只有 questionUpload 开关时，同样不能消费遗留答题义务。
+    await prefs.setBool('questionUpload', false);
+    var calls = 0;
+    await http.runWithClient(
+      () async {
+        await YkbSyncService.instance.processQueue();
+        expect(calls, 0);
+        expect((await db.query('YkbSyncQueue')).length, 2);
+        await prefs.setBool('sync_answers_to_ykb', true);
+        await YkbSyncService.instance.processQueue();
+      },
+      () => MockClient((_) async {
+        calls++;
+        SyncCancellation.settingDisabled('sync_answers_to_ykb');
+        await prefs.setBool('sync_answers_to_ykb', false);
+        return http.Response('{"code":200}', 200);
+      }),
+    );
+    expect(calls, 1);
+    expect((await db.query('YkbSyncQueue')).single['queue_state'], 'pending');
+  });
+
   for (final body in [
     '',
     'not-json',

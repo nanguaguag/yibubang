@@ -10,6 +10,10 @@
 
 | 问题 | 状态与验证 |
 | --- | --- |
+| stage 热回滚日志被只读恢复误判为损坏 | 2026-12-05 Android 强杀大事务后复现错误 776，已提交暂存被丢弃；仅 stage 改为可写连接以允许 SQLite 恢复，正式题库仍只读。合成热日志夹具修前失败/修后通过；Android 2.4.0/2.4.6 插件下实机恢复通过 |
+| 首屏按需初始化与后台目录扫描并发创建同一题库记录 | 2026-12-05 并发恢复测试暴露 `QuestionBank.bank_id` 主键冲突；已按库复用初始化/恢复 Future，并发启动及三个换库崩溃窗口回归通过 |
+| Discussion #36：分批暂存状态提前提交，失败后丢 stage 跳过内容 | 2026-12-05 已修复实现；stage 内容/章节日志同事务，完整网络队列保留到正式安装，安装事务原子提交状态与累计投影，损坏/丢失安全重放；新增故障注入验证。Android 用户反馈的卡死本身尚未实机证实根治 |
+| Discussion #36：整库校验占 sqflite worker、关闭同步未停止旧任务 | 2026-12-05 Android 专用线程/独立只读校验已实现并构建；取消接入请求/队列/批次/生命周期，已发写等待确认；自动化回归通过，Android 13 合成实机并发/取消/恢复已通过，真实故障数据仍待验收 |
 | 做题记录导入导出丢失笔记、闪卡、点赞和评论 | 已修复；根因包含三点：1) 导出时未触发 `PRAGMA wal_checkpoint(TRUNCATE)` 导致停留在 WAL sidecar 里的最新写入未合入主库；2) `importMerge` 原先仅合并了 `Question` 与 `Activities`，硬编码漏掉了 `Notes`、`SavedComments`、`CustomFlashcards` 等全部个人数据；3) 导入只认 zip，选择直接导出的 `.sqlite` 报错。现已在导出前强制 TRUNCATE checkpoint、`importMerge` 全面扩充全表智能查重合并与 NOT NULL 字段安全清洗、`_extractSqlite` 支持原生魔数直读，单元测试 5/5 PASS |
 | macOS 端下载更新无法自动替换 Applications 里的 App 并重启 | 已修复；原先直接调用 `OpenFilex.open` 仅在 Downloads 目录解压 zip；现通过 `Platform.resolvedExecutable` 解析目标 bundle 路径，采用系统级原生 `/usr/bin/ditto -xk` 保留软链接与代码签名解压，并启动 detached 后台维护脚本等待旧进程退出 -> 原子替换 `yibubang.app` -> 清除隔离属性 -> `open -n` 自动拉起新版本，实现全自动静默替换与平滑重启 |
 | GitHub Actions 自动化发布 APK 签名漂移，各版本无法覆盖升级 | 已修复；根因为 `android/app/build.gradle` 依赖 `signingConfigs.debug`，在 GitHub 临时 Ubuntu 虚拟机中每次动态生成不同的调试证书；已生成 50 年官方长期正式密钥库 `yibubang-release.jks` 并通过 GitHub Secrets 注入 CI/CD，配置 `signingConfigs.release` 自动注入与本地优雅降级；使用正式密钥对 `v2.2.5` 全量 4 个 APK 救火重签并通过 `gh release upload --clobber` 覆盖更新；`apksigner verify` 确认 SHA-256 证书指纹 100% 对齐 |
@@ -36,6 +40,9 @@ A01–A20源码已修复并独立提交，见[修复日志](audits/A01_A20_REPAI
 
 ## 未解决/待核验
 
+Discussion #36 的剩余缺陷、性能指标缺口与未实施重构已集中列入 [本次提交保留的未完成项](TECHNICAL_DEBT.md#discussion-36本次提交保留的未完成项)；提交现有修复不代表这些问题已关闭。
+
+- Discussion #36：首次全量投影长事务、云冷备 SHA/GZip 主 Isolate 与真实故障数据仍待处理/验收；已有源码、故障注入和隔离合成数据真机证据，不能声称 2.2.6 卡死已全面解决。
 - Windows原Actions43432164278/43436136566的每日复习fixture超时已修复并本机复核；修复后Windows原生Test/Build仍需push重跑，不能用macOS同SDK通过代替。2b80da1的Android/macOS/Linux远程成功。
 - 同步v2/schema已发布及独立账号闭环通过；真实用户、官方ID/幂等边界、国内网络及D1全天计费/熔断仍待验证，迁移回执77813 rows_written已记录。
 - 教材375页符号/公式、239稀疏页候选、36无文本页的人工质量判断、版次ISBN；167题答案分歧、6923题配图未OCR。所有页图可读不等于全部文字医学正确。

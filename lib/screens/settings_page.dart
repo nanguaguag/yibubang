@@ -1,3 +1,4 @@
+import '../services/sync_cancellation.dart';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -176,7 +177,9 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _setBool(String key, bool value) async {
+    if (!value) SyncCancellation.settingDisabled(key);
     await _prefs.setBool(key, value);
+    if (value) SyncCancellation.settingEnabled(key);
   }
 
   // ------------------------------------------------------------------

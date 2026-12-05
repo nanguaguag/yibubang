@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
@@ -81,17 +82,17 @@ class QuestionBankDatabaseManager {
     final running = _validationFutures[cacheKey];
     if (running != null) return running;
 
-    final future = _validateFileUncached(
-      filePath,
-      expectedBankId: expectedBankId,
-    ).then((result) {
-      _validationCache[cacheKey] = _ValidationCacheEntry(
-        size: stat.size,
-        modifiedMilliseconds: stat.modified.millisecondsSinceEpoch,
-        result: result,
-      );
-      return result;
-    });
+    final future =
+        _validateFileUncached(filePath, expectedBankId: expectedBankId).then((
+          result,
+        ) {
+          _validationCache[cacheKey] = _ValidationCacheEntry(
+            size: stat.size,
+            modifiedMicroseconds: stat.modified.microsecondsSinceEpoch,
+            result: result,
+          );
+          return result;
+        });
     _validationFutures[cacheKey] = future;
     try {
       return await future;
@@ -119,7 +120,7 @@ class QuestionBankDatabaseManager {
     }
 
     final stat = await file.stat();
-    final fingerprint = '${stat.size}:${stat.modified.millisecondsSinceEpoch}';
+    final fingerprint = '${stat.size}:${stat.modified.microsecondsSinceEpoch}';
 
     // 1) 尝试持久化缓存：同一指纹已通过完整校验则直接复用，跳过整库扫描。
     final cached = await _readCachedValidation(filePath);
@@ -129,8 +130,36 @@ class QuestionBankDatabaseManager {
         final metadata = cached['metadata'];
         if (metadata is Map) {
           debugPrint('[bank-scan] $filePath 命中持久化校验缓存，跳过整库扫描');
-          return BankFileValidation.valid(Map<String, dynamic>.from(metadata));
+          if (expectedBankId == null || metadata['bank_id'] == expectedBankId) {
+            return BankFileValidation.valid(
+              Map<String, dynamic>.from(metadata),
+            );
+          }
         }
+      }
+    }
+
+    if (Platform.isAndroid) {
+      try {
+        final value = await const MethodChannel('yibubang/bank_validation')
+            .invokeMapMethod<String, dynamic>('validate', {
+              'path': filePath,
+              'bankId': expectedBankId,
+            });
+        if (value?['valid'] != true) {
+          return BankFileValidation.invalid(
+            value?['message']?.toString() ?? '题库校验失败',
+          );
+        }
+        final metadata = Map<String, dynamic>.from(value!['metadata'] as Map);
+        final after = await file.stat();
+        if (after.size != stat.size || after.modified != stat.modified) {
+          return const BankFileValidation.invalid('校验期间题库文件发生变化，请重试');
+        }
+        await _writeCachedValidation(filePath, fingerprint, metadata);
+        return BankFileValidation.valid(metadata);
+      } catch (error) {
+        return BankFileValidation.invalid('独立题库校验失败：$error');
       }
     }
 
@@ -191,7 +220,8 @@ class QuestionBankDatabaseManager {
         return BankFileValidation.invalid('SQLite 完整性检查失败：$integrityResult');
       }
       debugPrint(
-          '[bank-scan] integrity_check ${sw.elapsedMilliseconds - tIntegrity}ms');
+        '[bank-scan] integrity_check ${sw.elapsedMilliseconds - tIntegrity}ms',
+      );
 
       final rootRows = await database.query(
         'Identity',
@@ -203,30 +233,36 @@ class QuestionBankDatabaseManager {
         return const BankFileValidation.invalid('题库必须且只能属于一个顶层学科');
       }
       final tFk = sw.elapsedMilliseconds;
-      final foreignKeyErrors =
-          await database.rawQuery('PRAGMA foreign_key_check');
+      final foreignKeyErrors = await database.rawQuery(
+        'PRAGMA foreign_key_check',
+      );
       if (foreignKeyErrors.isNotEmpty) {
         return const BankFileValidation.invalid('题库存在无效的数据关系引用');
       }
       debugPrint(
-          '[bank-scan] foreign_key_check ${sw.elapsedMilliseconds - tFk}ms');
+        '[bank-scan] foreign_key_check ${sw.elapsedMilliseconds - tFk}ms',
+      );
 
       final tCount = sw.elapsedMilliseconds;
-      final relationCount = Sqflite.firstIntValue(await database.rawQuery(
-            'SELECT COUNT(*) FROM IdentityQuestion',
-          )) ??
+      final relationCount =
+          Sqflite.firstIntValue(
+            await database.rawQuery('SELECT COUNT(*) FROM IdentityQuestion'),
+          ) ??
           0;
-      final questionCount = Sqflite.firstIntValue(await database.rawQuery(
-            'SELECT COUNT(*) FROM Question',
-          )) ??
+      final questionCount =
+          Sqflite.firstIntValue(
+            await database.rawQuery('SELECT COUNT(*) FROM Question'),
+          ) ??
           0;
-      final subjectCount = Sqflite.firstIntValue(await database.rawQuery(
-            'SELECT COUNT(*) FROM Subject',
-          )) ??
+      final subjectCount =
+          Sqflite.firstIntValue(
+            await database.rawQuery('SELECT COUNT(*) FROM Subject'),
+          ) ??
           0;
-      final chapterCount = Sqflite.firstIntValue(await database.rawQuery(
-            'SELECT COUNT(*) FROM Chapter',
-          )) ??
+      final chapterCount =
+          Sqflite.firstIntValue(
+            await database.rawQuery('SELECT COUNT(*) FROM Chapter'),
+          ) ??
           0;
       debugPrint('[bank-scan] COUNT 统计 ${sw.elapsedMilliseconds - tCount}ms');
       final declaredQuestionCount = (meta['question_count'] as num?)?.toInt();
@@ -266,6 +302,27 @@ class QuestionBankDatabaseManager {
     } finally {
       if (database != null && database.isOpen) await database.close();
     }
+  }
+
+  /// 调用方已验证源文件且确认副本哈希一致，安装后沿用该产物的验证结果。
+  Future<void> rememberValidatedCopy(
+    String path,
+    Map<String, dynamic> metadata,
+  ) async {
+    final stat = await File(path).stat();
+    final result = BankFileValidation.valid(metadata);
+    final entry = _ValidationCacheEntry(
+      size: stat.size,
+      modifiedMicroseconds: stat.modified.microsecondsSinceEpoch,
+      result: result,
+    );
+    _validationCache['$path|${metadata['bank_id']}'] = entry;
+    _validationCache['$path|'] = entry;
+    await _writeCachedValidation(
+      path,
+      '${stat.size}:${stat.modified.microsecondsSinceEpoch}',
+      metadata,
+    );
   }
 
   // ---- 持久化校验缓存（跨启动复用，避免每次启动整库扫描） ----
@@ -313,18 +370,18 @@ class QuestionBankDatabaseManager {
 
 class _ValidationCacheEntry {
   final int size;
-  final int modifiedMilliseconds;
+  final int modifiedMicroseconds;
   final BankFileValidation result;
 
   const _ValidationCacheEntry({
     required this.size,
-    required this.modifiedMilliseconds,
+    required this.modifiedMicroseconds,
     required this.result,
   });
 
   bool matches(FileStat stat) =>
       size == stat.size &&
-      modifiedMilliseconds == stat.modified.millisecondsSinceEpoch;
+      modifiedMicroseconds == stat.modified.microsecondsSinceEpoch;
 }
 
 class BankFileValidation {
@@ -335,8 +392,8 @@ class BankFileValidation {
   const BankFileValidation._(this.isValid, this.message, this.metadata);
 
   const BankFileValidation.invalid(String message)
-      : this._(false, message, null);
+    : this._(false, message, null);
 
   const BankFileValidation.valid(Map<String, dynamic> metadata)
-      : this._(true, '', metadata);
+    : this._(true, '', metadata);
 }

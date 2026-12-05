@@ -1,3 +1,4 @@
+import 'sync_cancellation.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -91,6 +92,36 @@ class YkbPullService {
     QuestionBank? bank,
     SyncPacing pacing = const SyncPacing(),
   }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final active = prefs.getString('activeBankId');
+    final task = SyncCancellation(
+      stillValid: () =>
+          bank != null || prefs.getString('activeBankId') == active,
+      settings: manual ? {} : {keySyncProgressToYkb, 'sync_ykb_silent'},
+      automatic: !manual,
+      owner: prefs.getString('user_id'),
+      loggedIn: prefs.getBool('loggedin'),
+    );
+    try {
+      return await task.run(
+        () => _pullForActiveBank(
+          force: force,
+          manual: manual,
+          bank: bank,
+          pacing: pacing,
+        ),
+      );
+    } on SyncCancelled {
+      return const YkbPullResult(error: '同步已暂停');
+    }
+  }
+
+  Future<YkbPullResult> _pullForActiveBank({
+    required bool force,
+    required bool manual,
+    QuestionBank? bank,
+    required SyncPacing pacing,
+  }) async {
     if (_isPulling) {
       return const YkbPullResult(error: '正在拉取中');
     }
@@ -121,20 +152,26 @@ class YkbPullService {
         return const YkbPullResult(error: '没有活动题库');
       }
 
-      unawaited(SyncDebugLog.instance.record(
-        '拉取医考帮记录 · $bankId · ${manual ? '手动' : '自动'}',
-      ));
+      unawaited(
+        SyncDebugLog.instance.record(
+          '拉取医考帮记录 · $bankId · ${manual ? '手动' : '自动'}',
+        ),
+      );
       final result = await _pullBank(bankId, sw, pacing);
       if (result.isSuccess) {
         await prefs.setInt(throttleKey, now);
       }
-      unawaited(SyncDebugLog.instance.record(
-        '拉取医考帮记录 · ${result.isSuccess ? '完成' : '未全部完成'} · '
-        '远端 ${result.fetched} 条 · 合并 ${result.applied} 条 · 跳过 ${result.skipped} 条',
-      ));
+      unawaited(
+        SyncDebugLog.instance.record(
+          '拉取医考帮记录 · ${result.isSuccess ? '完成' : '未全部完成'} · '
+          '远端 ${result.fetched} 条 · 合并 ${result.applied} 条 · 跳过 ${result.skipped} 条',
+        ),
+      );
       return result;
     } catch (e, stack) {
-      unawaited(SyncDebugLog.instance.record('拉取医考帮记录 · 失败 · ${e.runtimeType}'));
+      unawaited(
+        SyncDebugLog.instance.record('拉取医考帮记录 · 失败 · ${e.runtimeType}'),
+      );
       debugPrint('[YkbPullService] 拉取异常: $e');
       debugPrint('$stack');
       return YkbPullResult(
@@ -189,6 +226,7 @@ class YkbPullService {
       );
     }
 
+    await ensureQuestionCountProjection(bankId, bankPath: bankDb.path);
     var fetched = 0;
     var applied = 0;
     var skipped = 0;
@@ -199,6 +237,7 @@ class YkbPullService {
     String? requestError;
 
     for (final identityId in identities) {
+      await SyncCancellation.checkpoint();
       final appId = await _appIdForIdentity(bankDb, identityId);
       await pacing.chapterDelay();
       await pacing.requestDelay();
@@ -212,6 +251,7 @@ class YkbPullService {
         'is_svip': '0',
       }, method: 'GET');
 
+      await SyncCancellation.checkpoint();
       final code = resp['code']?.toString() ?? '';
       if (code == '309') {
         debugPrint('[YkbPullService] 登录态失效 (309)，停止拉取');
@@ -237,18 +277,21 @@ class YkbPullService {
       );
 
       // 收集本身份下属于当前题库的合法记录
-      final validItems = <({
-        String questionId,
-        String answer,
-        String rawRight,
-        int status,
-        bool isCut,
-        int timestampMs,
-        int durationMs,
-        String remoteId,
-        String chapterId,
-        String chapterParentId,
-      })>[];
+      final validItems =
+          <
+            ({
+              String questionId,
+              String answer,
+              String rawRight,
+              int status,
+              bool isCut,
+              int timestampMs,
+              int durationMs,
+              String remoteId,
+              String chapterId,
+              String chapterParentId,
+            })
+          >[];
       final nowMs = DateTime.now().millisecondsSinceEpoch;
 
       for (final raw in list) {
@@ -260,9 +303,8 @@ class YkbPullService {
         final questionId = raw['question_id']?.toString() ?? '';
         final answer = raw['answer']?.toString() ?? '';
         final right = raw['is_right']?.toString() ?? '';
-        final rawCut = raw['cut_question']?.toString() ??
-            raw['is_cut']?.toString() ??
-            '0';
+        final rawCut =
+            raw['cut_question']?.toString() ?? raw['is_cut']?.toString() ?? '0';
         final isCut = rawCut == '1' || rawCut == 'cutted';
         final hasValidAnswer =
             answer.isNotEmpty && (right == '0' || right == '1');
@@ -278,7 +320,8 @@ class YkbPullService {
           continue;
         }
         final status = hasValidAnswer ? (right == '1' ? 1 : 2) : 0;
-        final rawTime = int.tryParse(
+        final rawTime =
+            int.tryParse(
               (raw['update_time'] ?? raw['ctime'] ?? raw['create_time'])
                       ?.toString() ??
                   '0',
@@ -287,8 +330,7 @@ class YkbPullService {
         final tsMs = rawTime > 1000000000000
             ? rawTime
             : (rawTime > 0 ? rawTime * 1000 : nowMs);
-        final durSec =
-            int.tryParse(raw['duration']?.toString() ?? '0') ?? 0;
+        final durSec = int.tryParse(raw['duration']?.toString() ?? '0') ?? 0;
 
         validItems.add((
           questionId: questionId,
@@ -306,118 +348,129 @@ class YkbPullService {
 
       if (validItems.isEmpty) continue;
 
-      await userDb.transaction((tx) async {
-        final qIds = validItems.map((e) => e.questionId).toSet().toList();
-        final localQMap = <String, Map<String, Object?>>{};
-        final answeredActivityQIds = <String>{};
-
-        for (var i = 0; i < qIds.length; i += 500) {
-          final chunk = qIds.sublist(
-            i,
-            i + 500 < qIds.length ? i + 500 : qIds.length,
-          );
-          final ph = List.filled(chunk.length, '?').join(',');
-          final qRows = await tx.query(
-            'Question',
-            columns: ['id', 'status', 'user_answer', 'cut_question'],
-            where: 'id IN ($ph)',
-            whereArgs: chunk,
-          );
-          for (final r in qRows) {
-            localQMap[r['id'] as String] = r;
-          }
-          final actRows = await tx.query(
-            'Activities',
-            columns: ['question_id'],
-            where:
-                "question_id IN ($ph) AND title IN ('NewAnswer', 'YkbPull')",
-            whereArgs: chunk,
-          );
-          for (final r in actRows) {
-            final qid = r['question_id']?.toString();
-            if (qid != null) answeredActivityQIds.add(qid);
-          }
+      for (var offset = 0; offset < validItems.length;) {
+        await SyncCancellation.checkpoint();
+        var end = offset;
+        var bytes = 0;
+        while (end < validItems.length &&
+            end - offset < 100 &&
+            bytes < 128 * 1024) {
+          bytes += validItems[end].answer.length * 2 + 256;
+          end++;
         }
+        final items = validItems.sublist(offset, end);
+        await userDb.transaction((tx) async {
+          final qIds = items.map((e) => e.questionId).toSet().toList();
+          final localQMap = <String, Map<String, Object?>>{};
+          final answeredActivityQIds = <String>{};
 
-        final batch = tx.batch();
-        for (final item in validItems) {
-          final local = localQMap[item.questionId];
-          if (local == null) {
-            batch.insert('Question', {
-              'id': item.questionId,
-              'chapter_id': item.chapterId,
-              'chapter_parent_id': item.chapterParentId,
-              'cut_question': item.isCut ? '1' : '0',
-              'user_answer': item.answer,
-              'status': item.status,
-              'collection': 0,
-              'updated_at': item.timestampMs,
-            });
-            localQMap[item.questionId] = {
-              'id': item.questionId,
-              'status': item.status,
-              'user_answer': item.answer,
-              'cut_question': item.isCut ? '1' : '0',
-            };
-            applied++;
-          } else {
-            final localStatus = (local['status'] as num?)?.toInt() ?? 0;
-            final localCut = local['cut_question']?.toString() ?? '0';
-            final needApplyAnswer = localStatus == 0 && item.status != 0;
-            final needApplyCut =
-                item.isCut && localCut != '1' && localCut != 'cutted';
-            if (!needApplyAnswer && !needApplyCut) {
-              skipped++;
-              alreadyAnswered++;
-              continue;
-            }
-            final patch = <String, Object?>{
-              'updated_at': item.timestampMs,
-              if (needApplyAnswer) 'status': item.status,
-              if (needApplyAnswer) 'user_answer': item.answer,
-              if (needApplyCut) 'cut_question': '1',
-            };
-            batch.update(
-              'Question',
-              patch,
-              where: 'id = ?',
-              whereArgs: [item.questionId],
+          for (var i = 0; i < qIds.length; i += 500) {
+            final chunk = qIds.sublist(
+              i,
+              i + 500 < qIds.length ? i + 500 : qIds.length,
             );
-            localQMap[item.questionId] = {...local, ...patch};
-            applied++;
+            final ph = List.filled(chunk.length, '?').join(',');
+            final qRows = await tx.query(
+              'Question',
+              columns: ['id', 'status', 'user_answer', 'cut_question'],
+              where: 'id IN ($ph)',
+              whereArgs: chunk,
+            );
+            for (final r in qRows) {
+              localQMap[r['id'] as String] = r;
+            }
+            final actRows = await tx.query(
+              'Activities',
+              columns: ['question_id'],
+              where:
+                  "question_id IN ($ph) AND title IN ('NewAnswer', 'YkbPull')",
+              whereArgs: chunk,
+            );
+            for (final r in actRows) {
+              final qid = r['question_id']?.toString();
+              if (qid != null) answeredActivityQIds.add(qid);
+            }
           }
 
-          if (item.status != 0 &&
-              !answeredActivityQIds.contains(item.questionId)) {
-            answeredActivityQIds.add(item.questionId);
-            batch.insert('Activities', {
-              'id': generateSimpleId(),
-              'title': 'YkbPull',
-              'description': jsonEncode({
+          final batch = tx.batch();
+          for (final item in items) {
+            final local = localQMap[item.questionId];
+            if (local == null) {
+              batch.insert('Question', {
+                'id': item.questionId,
+                'chapter_id': item.chapterId,
+                'chapter_parent_id': item.chapterParentId,
+                'cut_question': item.isCut ? '1' : '0',
+                'user_answer': item.answer,
+                'status': item.status,
+                'collection': 0,
+                'updated_at': item.timestampMs,
+              });
+              localQMap[item.questionId] = {
+                'id': item.questionId,
+                'status': item.status,
+                'user_answer': item.answer,
+                'cut_question': item.isCut ? '1' : '0',
+              };
+              applied++;
+            } else {
+              final localStatus = (local['status'] as num?)?.toInt() ?? 0;
+              final localCut = local['cut_question']?.toString() ?? '0';
+              final needApplyAnswer = localStatus == 0 && item.status != 0;
+              final needApplyCut =
+                  item.isCut && localCut != '1' && localCut != 'cutted';
+              if (!needApplyAnswer && !needApplyCut) {
+                skipped++;
+                alreadyAnswered++;
+                continue;
+              }
+              final patch = <String, Object?>{
+                'updated_at': item.timestampMs,
+                if (needApplyAnswer) 'status': item.status,
+                if (needApplyAnswer) 'user_answer': item.answer,
+                if (needApplyCut) 'cut_question': '1',
+              };
+              batch.update(
+                'Question',
+                patch,
+                where: 'id = ?',
+                whereArgs: [item.questionId],
+              );
+              localQMap[item.questionId] = {...local, ...patch};
+              applied++;
+            }
+
+            if (item.status != 0 &&
+                !answeredActivityQIds.contains(item.questionId)) {
+              answeredActivityQIds.add(item.questionId);
+              batch.insert('Activities', {
+                'id': generateSimpleId(),
+                'title': 'YkbPull',
+                'description': jsonEncode({
+                  'question_id': item.questionId,
+                  'answer': item.answer,
+                  'is_right': item.rawRight,
+                  'identity_id': identityId,
+                  'remote_id': item.remoteId,
+                }),
+                'timestamp': item.timestampMs,
+                'bank_id': bankId,
                 'question_id': item.questionId,
-                'answer': item.answer,
-                'is_right': item.rawRight,
                 'identity_id': identityId,
-                'remote_id': item.remoteId,
-              }),
-              'timestamp': item.timestampMs,
-              'bank_id': bankId,
-              'question_id': item.questionId,
-              'identity_id': identityId,
-              'subject_id': item.chapterParentId,
-              'chapter_id': item.chapterId,
-              'is_right': item.status == 1 ? '1' : '0',
-              'duration': item.durationMs,
-            });
+                'subject_id': item.chapterParentId,
+                'chapter_id': item.chapterId,
+                'is_right': item.status == 1 ? '1' : '0',
+                'duration': item.durationMs,
+              });
+            }
           }
-        }
-        await batch.commit(noResult: true);
-      });
+          await batch.commit(noResult: true);
+        });
+        offset = end;
+        await Future<void>.delayed(Duration.zero);
+      }
     }
 
-    if (applied > 0) {
-      await rebuildQuestionCount(bankId: bankId);
-    }
     debugPrint(
       '[YkbPullService] 拉取完成: 身份 ${identities.length} 个, '
       '远端 $fetched 条, 合并 $applied 条, 跳过 $skipped 条 '

@@ -7,6 +7,7 @@ import 'ykb_encrypt.dart';
 
 import '../db/durable_sync_queue.dart';
 import '../services/auth_service.dart';
+import '../services/sync_cancellation.dart';
 
 /// 发起请求的基础函数，整合了请求头设置及全局登录状态的处理
 Future<Map<String, dynamic>> basicReq(
@@ -18,6 +19,7 @@ Future<Map<String, dynamic>> basicReq(
   Duration timeout = const Duration(seconds: 20),
   bool promptRelogin = true,
 }) async {
+  await SyncCancellation.checkpoint();
   String timestamp = getTimestamp();
   SharedPreferences prefs = await SharedPreferences.getInstance();
   bool loggedin = prefs.getBool('loggedin') ?? false;
@@ -56,18 +58,32 @@ Future<Map<String, dynamic>> basicReq(
   Uri uri = Uri.parse(rootUrl + url);
   debugPrint('[API-REQ] >>> $method $url');
 
-  http.Response response;
   final client = http.Client();
+  final canReplay =
+      method == 'GET' ||
+      url == '/allquestion/question/list' ||
+      url == '/allquestion/question/chapter';
+  Future<http.Response> waitForResponse(Future<http.Response> pending) {
+    final task = SyncCancellation.current;
+    return task != null && canReplay
+        ? task.read(pending, client.close)
+        : pending;
+  }
+
+  http.Response response;
   try {
     if (method == "POST") {
-      response = await client
-          .post(uri, headers: headers, body: params)
-          .timeout(timeout);
+      if (!canReplay) SyncCancellation.current?.markWriteSent();
+      response = await waitForResponse(
+        client.post(uri, headers: headers, body: params).timeout(timeout),
+      );
     } else if (method == "GET") {
       uri = uri.replace(
         queryParameters: params.map((k, v) => MapEntry(k, v?.toString() ?? '')),
       );
-      response = await client.get(uri, headers: headers).timeout(timeout);
+      response = await waitForResponse(
+        client.get(uri, headers: headers).timeout(timeout),
+      );
     } else {
       debugPrint('[API-REQ] Unknown method: $method');
       return {"msg": "Unknown Method"};
