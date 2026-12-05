@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException;
 
 import '../db/data_transfer.dart';
 import '../db/cloud_outbox.dart';
@@ -529,10 +530,17 @@ class CloudSyncService extends ChangeNotifier {
       debugPrint('[cloud-sync] $result');
       unawaited(SyncDebugLog.instance.record('医不帮多端同步 · $result'));
       return result;
-    } catch (e) {
+    } catch (e, stackTrace) {
       _lastError = e.toString();
-      debugPrint('[cloud-sync] 同步异常: $e');
-      unawaited(SyncDebugLog.instance.record('医不帮多端同步 · 失败 · ${e.runtimeType}'));
+      debugPrint('[cloud-sync] 同步异常: ${e.runtimeType}');
+      final sqliteCode = e is DatabaseException ? e.getResultCode() : null;
+      unawaited(SyncDebugLog.instance.recordError(
+        area: '医不帮多端同步',
+        action: '执行多端同步',
+        error: e,
+        stackTrace: stackTrace,
+        sqliteCode: sqliteCode,
+      ));
       return SyncResult(success: false, message: e.toString());
     } finally {
       _isSyncing = false;
