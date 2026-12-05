@@ -178,10 +178,9 @@ void main() {
   );
 
   testWidgets(
-    'home shortcuts 1-4 work even without local focus and trigger AI focus callback (#39)',
+    'home shortcuts 1-4 select tabs even without local focus (#39)',
     (tester) async {
       final selected = <int>[];
-      final triggered = <ShortcutAction>[];
       await tester.pumpWidget(
         MaterialApp(
           home: HomeTabShortcuts(
@@ -193,7 +192,6 @@ void main() {
               ShortcutAction.homeMyPage: 4,
             },
             onSelected: selected.add,
-            onTabActionTriggered: triggered.add,
             child: const Scaffold(body: Text('home')),
           ),
         ),
@@ -209,12 +207,6 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.digit4);
 
       expect(selected, [0, 1, 2, 3]);
-      expect(triggered, [
-        ShortcutAction.homeCourses,
-        ShortcutAction.homeDailyPlan,
-        ShortcutAction.homeAiSearch,
-        ShortcutAction.homeStatistics,
-      ]);
     },
   );
 

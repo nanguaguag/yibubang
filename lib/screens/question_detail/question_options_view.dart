@@ -109,7 +109,9 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
-                        color: uq.status == 1 ? Colors.green.shade800 : Colors.red.shade800,
+                        color: uq.status == 1
+                            ? Colors.green.shade800
+                            : Colors.red.shade800,
                       ),
                     ),
                   ),
@@ -142,14 +144,20 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
               decoration: BoxDecoration(
                 color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+                border: Border.all(
+                  color: scheme.outlineVariant.withValues(alpha: 0.5),
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      Icon(Icons.edit_note_rounded, size: 20, color: scheme.primary),
+                      Icon(
+                        Icons.edit_note_rounded,
+                        size: 20,
+                        color: scheme.primary,
+                      ),
                       const SizedBox(width: 6),
                       Text(
                         '标准填空答案',
@@ -168,7 +176,10 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1,
+                            ),
                             decoration: BoxDecoration(
                               color: scheme.primary.withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(4),
@@ -204,15 +215,22 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
             FilledButton.tonalIcon(
               style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
               icon: Icon(
-                _showAnswer ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                _showAnswer
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
                 size: 20,
               ),
               label: Text(
                 _showAnswer ? '收起参考答案' : '查看参考答案与解析',
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               onPressed: () {
                 setState(() {
@@ -227,14 +245,20 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
                 decoration: BoxDecoration(
                   color: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+                  border: Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.5),
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.lightbulb_outline_rounded, size: 20, color: scheme.primary),
+                        Icon(
+                          Icons.lightbulb_outline_rounded,
+                          size: 20,
+                          color: scheme.primary,
+                        ),
                         const SizedBox(width: 6),
                         Text(
                           '参考要点 / 解析',
@@ -267,12 +291,17 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
                       backgroundColor: Colors.green.shade600,
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
                     ),
                     icon: const Icon(Icons.check_circle_rounded),
                     label: const Text(
                       '已掌握 (记对)',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                     onPressed: () {
                       widget.controller.submitSubjectiveAnswer(
@@ -293,12 +322,17 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
                       foregroundColor: Colors.red.shade700,
                       side: BorderSide(color: Colors.red.shade400, width: 1.5),
                       padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
                     ),
                     icon: const Icon(Icons.cancel_outlined),
                     label: const Text(
                       '未掌握 (需复习)',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                     onPressed: () {
                       widget.controller.submitSubjectiveAnswer(
@@ -322,17 +356,20 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
 
   /// 只读高亮选项列表
   Widget _buildReadOnlyOptions() {
-    final List<dynamic> optionJson =
-        QuestionDetailController.getOptionJson(widget.question);
+    final List<dynamic> optionJson = QuestionDetailController.getOptionJson(
+      widget.question,
+    );
     final String answer = widget.question.answer ?? '';
-    final String currentLastAnswer =
-        getLastAnswer(widget.userQuestion.userAnswer);
+    final String currentLastAnswer = getLastAnswer(
+      widget.userQuestion.userAnswer,
+    );
     final mode = widget.controller.mode;
 
     final List<Map<String, dynamic>> resolvedOptions = [];
     for (final dynamic item in optionJson) {
-      final Map<String, dynamic> option =
-          Map<String, dynamic>.from(item as Map);
+      final Map<String, dynamic> option = Map<String, dynamic>.from(
+        item as Map,
+      );
       final String key = option['key'] as String? ?? '';
       final bool answerContains = answer.isNotEmpty && answer.contains(key);
       final bool userAnswerContains = currentLastAnswer.contains(key);
@@ -394,8 +431,9 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
 
   /// 交互式作答选项列表
   Widget _buildCheckableOptions(BuildContext context) {
-    final List<dynamic> optionJson =
-        QuestionDetailController.getOptionJson(widget.question);
+    final List<dynamic> optionJson = QuestionDetailController.getOptionJson(
+      widget.question,
+    );
     final mode = widget.controller.mode;
 
     return Column(
@@ -414,7 +452,9 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
                   textAlign: DefaultTextStyle.of(context).textAlign,
                   style: TextStyle(
                     height: DefaultTextStyle.of(context).style.height,
-                    letterSpacing: DefaultTextStyle.of(context).style.letterSpacing,
+                    letterSpacing: DefaultTextStyle.of(context)
+                        .style
+                        .letterSpacing,
                   ),
                 ),
                 value: optKey,
@@ -422,7 +462,7 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
                 groupValue: getLastAnswer(widget.userQuestion.userAnswer),
                 // ignore: deprecated_member_use
                 onChanged: (String? value) {
-                  if(widget.controller.isSaving) return;
+                  if (widget.controller.isSaving) return;
                   widget.userQuestion.userAnswer = changeLastAnswer(
                     widget.userQuestion.userAnswer,
                     value ?? '',
@@ -439,8 +479,9 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
                 },
               );
             case '2': // 多选题
-              final String currentAns =
-                  getLastAnswer(widget.userQuestion.userAnswer);
+              final String currentAns = getLastAnswer(
+                widget.userQuestion.userAnswer,
+              );
               final bool checked = currentAns.contains(optKey);
               return CheckboxListTile(
                 title: Text(
@@ -448,13 +489,15 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
                   textAlign: DefaultTextStyle.of(context).textAlign,
                   style: TextStyle(
                     height: DefaultTextStyle.of(context).style.height,
-                    letterSpacing: DefaultTextStyle.of(context).style.letterSpacing,
+                    letterSpacing: DefaultTextStyle.of(context)
+                        .style
+                        .letterSpacing,
                   ),
                 ),
                 value: checked,
                 controlAffinity: ListTileControlAffinity.leading,
                 onChanged: (bool? value) {
-                  if(widget.controller.isSaving) return;
+                  if (widget.controller.isSaving) return;
                   if (value == true && !checked) {
                     widget.userQuestion.userAnswer = changeLastAnswer(
                       widget.userQuestion.userAnswer,
@@ -469,7 +512,11 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
                   if (mode == 2) {
                     widget.userQuestion.status = 4;
                     widget.controller.userQuestions[widget.index].status = 4;
-                    widget.controller.savePendingSelection(widget.question,widget.userQuestion,context:context);
+                    widget.controller.savePendingSelection(
+                      widget.question,
+                      widget.userQuestion,
+                      context: context,
+                    );
                   }
                   widget.onStateChanged();
                 },
@@ -492,31 +539,19 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
 
     return Padding(
       padding: const EdgeInsets.only(top: 24.0, bottom: 16.0),
-      child: Center(
-        child: SizedBox(
-          width: MediaQuery.of(context).size.width - 200,
-          height: 60,
-          child: ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(40),
-              ),
-              elevation: 3,
-            ),
-            onPressed: () {
-              widget.controller.submitAnswer(
-                widget.question,
-                widget.userQuestion,
-                widget.index,
-                context,
-                onStateChanged: widget.onStateChanged,
-              );
-            },
-            child: const Text(
-              '提交',
-              style: TextStyle(fontSize: 20),
-            ),
-          ),
+      child: Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: FilledButton(
+          onPressed: () {
+            widget.controller.submitAnswer(
+              widget.question,
+              widget.userQuestion,
+              widget.index,
+              context,
+              onStateChanged: widget.onStateChanged,
+            );
+          },
+          child: const Text('提交'),
         ),
       ),
     );

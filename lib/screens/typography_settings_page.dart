@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../widgets/question_header_metadata.dart';
 import '../widgets/reading_layout.dart';
 
 class TypographySettingsPage extends StatelessWidget {
@@ -17,10 +18,7 @@ class TypographySettingsPage extends StatelessWidget {
           children: [
             const Text('题目与答案', style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            const Text(
-              '适用于题干、选项、答案、难度统计、来源和解析。导航、笔记及评论保持原布局。'
-              '区域居中时，文字仍可保持左对齐。窄屏会自动缩小内容宽度和留白。',
-            ),
+            const Text('题干、解析、笔记和评论共享阅读栏。文字对齐、行距和字距适用于题目与答案。'),
             SwitchListTile(
               title: const Text('限制正文最大宽度'),
               subtitle: Text(
@@ -29,7 +27,9 @@ class TypographySettingsPage extends StatelessWidget {
                     : '${layout.maxWidth.round()} 逻辑像素',
               ),
               value: layout.maxWidth != 0,
-              onChanged: (on) => layout.update(maxWidth: on ? 960 : 0),
+              onChanged: (on) => layout.update(
+                maxWidth: on ? ReadingLayoutController.defaultMaxWidth : 0,
+              ),
             ),
             if (layout.maxWidth != 0)
               _slider(
@@ -61,6 +61,16 @@ class TypographySettingsPage extends StatelessWidget {
               TextAlign.right: '右对齐',
               TextAlign.justify: '两端对齐',
             }, (v) => layout.update(textAlign: v)),
+            _choice<TextAlign>('题型标签对齐', layout.questionTypeAlign, const {
+              TextAlign.left: '左对齐',
+              TextAlign.right: '右对齐',
+              TextAlign.center: '居中对齐',
+              TextAlign.justify: '两端对齐',
+            }, (v) => layout.update(questionTypeAlign: v)),
+            const Padding(
+              padding: EdgeInsets.only(left: 16, right: 16, bottom: 8),
+              child: Text('居中以完整正文栏为准，不受题号影响。单行题型的两端对齐按左对齐显示。'),
+            ),
             _slider(
               '行距',
               layout.lineHeight,
@@ -93,6 +103,11 @@ class TypographySettingsPage extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: const [
+                      QuestionHeaderMetadata(
+                        label: 'A1型题',
+                        progress: '4 / 237',
+                      ),
+                      SizedBox(height: 8),
                       Text(
                         '下列哪项属于牙体硬组织？',
                         style: TextStyle(
@@ -119,7 +134,6 @@ class TypographySettingsPage extends StatelessWidget {
               icon: const Icon(Icons.restart_alt),
               label: const Text('恢复默认正文排版'),
             ),
-            const Text('设置自动保存。'),
           ],
         ),
       ),
