@@ -278,4 +278,75 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('analysis headings use the question section gold', (
+    tester,
+  ) async {
+    final sections = QuestionSectionConfig.getDefaultSections();
+    for (final section in sections) {
+      section.enabled = section.id == 'restore' || section.id == 'explain';
+    }
+    await QuestionSectionConfig.saveConfig(sections);
+    addTearDown(QuestionSectionConfig.resetToDefault);
+    final question = Question(
+      id: 'section-gold',
+      title: '配色测试',
+      type: '1',
+      typeStr: '单选题',
+      answer: 'A',
+      userAnswer: '',
+      option: '[{"key":"A","title":"选项甲"}]',
+      restore: '考点正文',
+      explain: '解析正文',
+    );
+    final userQuestion = UserQuestion(
+      id: question.id,
+      chapterId: 'c',
+      chapterParentId: 's',
+      cutQuestion: '0',
+      userAnswer: 'A',
+      status: 1,
+      collection: 0,
+    );
+    final controller = QuestionDetailController(
+      chapter: Chapter(
+        id: 'c',
+        name: '配色',
+        subjectId: 's',
+        correct: 1,
+        incorrect: 0,
+        total: 1,
+      ),
+      questions: [question],
+      userQuestions: [userQuestion],
+      initialIndex: 0,
+    );
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          body: QuestionExplainView(
+            question: question,
+            userQuestion: userQuestion,
+            index: 0,
+            controller: controller,
+            onStateChanged: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const gold = Color(0xFFB39D6B);
+    for (final title in ['考点还原', '答案解析']) {
+      expect(tester.widget<Text>(find.text(title)).style?.color, gold);
+    }
+    for (final symbol in [
+      Icons.location_on_outlined,
+      Icons.lightbulb_outlined,
+    ]) {
+      expect(tester.widget<Icon>(find.byIcon(symbol)).color, gold);
+    }
+  });
 }

@@ -13,6 +13,7 @@ import 'question_header_view.dart';
 import 'question_label_view.dart';
 import 'question_note_view.dart';
 import 'question_options_view.dart';
+import 'question_section_style.dart';
 import 'question_stat_view.dart';
 
 /// 题目详情解析视图（已作答、背题模式）
@@ -240,9 +241,14 @@ class QuestionExplainView extends StatelessWidget {
         Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Icon(icon, color: theme.colorScheme.onSurfaceVariant, size: 24),
+            Icon(icon, color: questionSectionGold, size: 24),
             const SizedBox(width: 6),
-            Text(title, style: theme.textTheme.titleMedium),
+            Text(
+              title,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: questionSectionGold,
+              ),
+            ),
             const Spacer(),
             _CopyFeedbackButton(
               text: analysisText,
