@@ -94,6 +94,7 @@ class QuestionBankRepository {
       QuestionBankDatabaseManager();
   Future<void>? _initializationFuture;
   Future<void>? _activeBankInitFuture;
+  Future<void>? _legacyBackupFuture;
   final Set<String> _initializedBankIds = {};
   final Set<String> _installing = {};
   final Map<String, Future<void>> _recovering = {};
@@ -354,14 +355,44 @@ class QuestionBankRepository {
   }
 
   Future<void> _backupLegacyFiles() async {
+    final existing = _legacyBackupFuture;
+    if (existing != null) {
+      await existing;
+      return;
+    }
+    final future = _backupLegacyFilesInternal();
+    _legacyBackupFuture = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_legacyBackupFuture, future)) {
+        _legacyBackupFuture = null;
+      }
+    }
+  }
+
+  Future<void> _backupLegacyFilesInternal() async {
     final databasePath = await getDatabasesPath();
     final backupDirectory = Directory(p.join(databasePath, 'migration_backup'));
     await backupDirectory.create(recursive: true);
     for (final name in const ['user_data.sqlite', 'question_data.sqlite']) {
       final source = File(p.join(databasePath, name));
       final backup = File(p.join(backupDirectory.path, name));
-      if (await source.exists() && !await backup.exists()) {
-        await source.copy(backup.path);
+      if (!await source.exists() || await backup.exists()) continue;
+      final temp = File(
+        '${backup.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
+      );
+      try {
+        await source.copy(temp.path);
+        if (!await backup.exists()) {
+          await temp.rename(backup.path);
+        }
+      } on FileSystemException {
+        if (!await backup.exists()) rethrow;
+      } finally {
+        if (await temp.exists()) {
+          await temp.delete();
+        }
       }
     }
   }
