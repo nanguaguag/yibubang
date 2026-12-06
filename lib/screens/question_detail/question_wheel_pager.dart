@@ -31,10 +31,14 @@ class _QuestionWheelPagerState extends State<QuestionWheelPager>
   static const _blendDuration = Duration(milliseconds: 80);
   static const _wheelIdle = Duration(milliseconds: 140);
 
-  late final AnimationController _blend = AnimationController(
-    vsync: this,
-    duration: _blendDuration,
-  )..addListener(_onFrame);
+  AnimationController? _blend;
+
+  AnimationController _ensureBlend() {
+    return _blend ??= AnimationController(
+      vsync: this,
+      duration: _blendDuration,
+    )..addListener(_onFrame);
+  }
   Drag? _drag;
   ScrollPosition? _position;
   Timer? _idle;
@@ -190,14 +194,17 @@ class _QuestionWheelPagerState extends State<QuestionWheelPager>
     _distance = distance;
     _delivered = 0;
     _blendCurve = curve;
-    _blend.duration = duration;
-    _blend.forward(from: 0);
+    final blend = _ensureBlend();
+    blend.duration = duration;
+    blend.forward(from: 0);
   }
 
   void _onFrame() {
-    _deliver(_distance * _blendCurve.transform(_blend.value));
+    final blend = _blend;
+    if (blend == null) return;
+    _deliver(_distance * _blendCurve.transform(blend.value));
     final target = _pendingPage;
-    if (target != null && _blend.value == 1) {
+    if (target != null && blend.value == 1) {
       // End at the exact page without initiating a second ballistic animation.
       widget.controller.jumpToPage(target);
     }
@@ -256,13 +263,13 @@ class _QuestionWheelPagerState extends State<QuestionWheelPager>
     _idle = null;
     _distance = 0;
     _delivered = 0;
-    _blend.stop();
+    _blend?.stop();
   }
 
   @override
   void dispose() {
     _clear();
-    _blend.dispose();
+    _blend?.dispose();
     super.dispose();
   }
 
