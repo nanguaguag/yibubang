@@ -26,7 +26,7 @@ void main() {
     );
 
     final questions = [
-      for (final id in ['1', '2']) Question(id: id, title: 'Question $id'),
+      for (final id in ['1', '2']) Question(id: id, title: 'Question $id', userAnswer: ''),
     ];
     await tester.pumpWidget(
       MaterialApp(

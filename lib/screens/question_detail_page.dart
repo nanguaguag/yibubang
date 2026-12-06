@@ -632,8 +632,9 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
   }
 
   bool _handleMouseShortcut(KeyBinding binding) {
-    if (_route?.isCurrent == false || isShortcutTextInputFocused())
+    if (_route?.isCurrent == false || isShortcutTextInputFocused()) {
       return false;
+    }
     return _runBoundShortcut(
       (action) => ShortcutConfig.matchesMouse(action, binding),
     );
