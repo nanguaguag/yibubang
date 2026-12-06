@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../common/shortcut_config.dart';
 import 'app_fullscreen_shortcut.dart';
+import 'mouse_shortcut_region.dart';
 
 bool runGlobalShortcut(BuildContext context, ShortcutAction action) {
   if (action == ShortcutAction.toggleFullscreen) {
@@ -108,8 +109,22 @@ class _HomeTabShortcutsState extends State<HomeTabShortcuts> {
         isShortcutTextInputFocused()) {
       return false;
     }
+    return _runShortcut((action) => _matches(action, event));
+  }
+
+  bool _handleMouseShortcut(KeyBinding binding) {
+    if (ModalRoute.of(context)?.isCurrent != true ||
+        isShortcutTextInputFocused()) {
+      return false;
+    }
+    return _runShortcut(
+      (action) => ShortcutConfig.matchesMouse(action, binding),
+    );
+  }
+
+  bool _runShortcut(bool Function(ShortcutAction) matches) {
     for (final action in ShortcutConfig.actionsByPriority) {
-      if (!_matches(action, event)) continue;
+      if (!matches(action)) continue;
       final index = widget.tabIndexes[action];
       if (index != null) {
         widget.onSelected(index);
@@ -126,5 +141,8 @@ class _HomeTabShortcutsState extends State<HomeTabShortcuts> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) => MouseShortcutRegion(
+    onShortcut: _handleMouseShortcut,
+    child: widget.child,
+  );
 }

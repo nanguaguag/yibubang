@@ -18,6 +18,7 @@ import 'textbook_reader_page.dart';
 import 'textbook_search_page.dart';
 import '../widgets/ai_answer_text.dart';
 import '../widgets/gemini_mark.dart';
+import '../widgets/mouse_shortcut_region.dart';
 import 'question_detail_page.dart';
 
 /// 精选 30 个核心高频医学问题库
@@ -254,6 +255,17 @@ class _AiSearchPageState extends State<AiSearchPage>
     }
     if (event is KeyDownEvent) _send();
     return KeyEventResult.handled;
+  }
+
+  bool _handleMouseShortcut(KeyBinding binding) {
+    if (!focus.hasFocus ||
+        ModalRoute.of(context)?.isCurrent == false ||
+        !input.value.composing.isCollapsed ||
+        !ShortcutConfig.matchesMouse(ShortcutAction.aiSearchSubmit, binding)) {
+      return false;
+    }
+    _send();
+    return true;
   }
 
   String _sendTooltip() {
@@ -534,7 +546,12 @@ class _AiSearchPageState extends State<AiSearchPage>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => MouseShortcutRegion(
+    onShortcut: _handleMouseShortcut,
+    child: _buildPage(context),
+  );
+
+  Widget _buildPage(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(

@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -260,4 +261,48 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     expect(resumed, 1);
   });
+
+  testWidgets(
+    'side-button home and global shortcuts respect the visible route',
+    (tester) async {
+      final selected = <int>[];
+      final navigator = await mount(tester, selected.add);
+      const back = KeyBinding.mouse(ShortcutMouseButton.back);
+      await ShortcutConfig.assignBinding(ShortcutAction.homeAiSearch, back);
+      await ShortcutConfig.assignBinding(ShortcutAction.goBack, back);
+
+      Future<void> press(int button) async {
+        final click = await tester.startGesture(
+          tester.getCenter(find.byType(Scaffold).first),
+          kind: PointerDeviceKind.mouse,
+          buttons: button,
+        );
+        await click.up();
+        await tester.pumpAndSettle();
+      }
+
+      await press(kPrimaryMouseButton);
+      await press(kSecondaryMouseButton);
+      await press(kMiddleMouseButton);
+      await press(kForwardMouseButton);
+      expect(selected, isEmpty);
+      await press(kBackMouseButton);
+      expect(selected, [2]);
+
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('top route')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await press(kBackMouseButton);
+      expect(find.text('top route'), findsNothing);
+      expect(selected, [2]);
+
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      await press(kBackMouseButton);
+      expect(selected, [2]);
+    },
+  );
 }

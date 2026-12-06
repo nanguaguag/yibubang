@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -16,24 +17,62 @@ enum OptionKeyMode {
   final String description;
 }
 
-/// 一个可持久化的按键绑定（按键 + 修饰键）。
+/// Standard side buttons delivered by Flutter's mouse pointer events.
+enum ShortcutMouseButton {
+  back(kBackMouseButton, '鼠标后退键'),
+  forward(kForwardMouseButton, '鼠标前进键');
+
+  const ShortcutMouseButton(this.mask, this.label);
+  final int mask;
+  final String label;
+
+  static ShortcutMouseButton? fromPointer(PointerDownEvent event) {
+    if (kIsWeb || event.kind != PointerDeviceKind.mouse) return null;
+    for (final button in values) {
+      if (event.buttons == button.mask) return button;
+    }
+    return null;
+  }
+}
+
+/// 一个可持久化的按键绑定（键盘键或鼠标侧键 + 修饰键）。
 ///
 /// 修饰键采用精确匹配：例如绑定 [Ctrl] + [C] 时，单独按 C 不会触发。
 @immutable
 class KeyBinding {
-  final LogicalKeyboardKey key;
+  final LogicalKeyboardKey? key;
+  final ShortcutMouseButton? mouseButton;
   final bool ctrl;
   final bool alt;
   final bool shift;
   final bool meta;
 
   const KeyBinding(
-    this.key, {
+    LogicalKeyboardKey this.key, {
     this.ctrl = false,
     this.alt = false,
     this.shift = false,
     this.meta = false,
-  });
+  }) : mouseButton = null;
+
+  const KeyBinding.mouse(
+    ShortcutMouseButton this.mouseButton, {
+    this.ctrl = false,
+    this.alt = false,
+    this.shift = false,
+    this.meta = false,
+  }) : key = null;
+
+  factory KeyBinding.fromMouse(ShortcutMouseButton button) {
+    final keyboard = HardwareKeyboard.instance;
+    return KeyBinding.mouse(
+      button,
+      ctrl: keyboard.isControlPressed,
+      alt: keyboard.isAltPressed,
+      shift: keyboard.isShiftPressed,
+      meta: keyboard.isMetaPressed,
+    );
+  }
 
   /// 从当前键盘事件与修饰键状态构造绑定。
   factory KeyBinding.fromEvent(KeyEvent event) {
@@ -51,7 +90,10 @@ class KeyBinding {
   ///
   /// [ignoreShift] 用于选项选择键：大小写不影响选项映射。
   bool matches(LogicalKeyboardKey pressedKey, {bool ignoreShift = false}) {
-    if (pressedKey != key) return false;
+    return pressedKey == key && _modifiersMatch(ignoreShift: ignoreShift);
+  }
+
+  bool _modifiersMatch({required bool ignoreShift}) {
     final HardwareKeyboard keyboard = HardwareKeyboard.instance;
     if (keyboard.isControlPressed != ctrl) return false;
     if (keyboard.isAltPressed != alt) return false;
@@ -62,7 +104,8 @@ class KeyBinding {
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
-      'keyId': key.keyId,
+      if (key case final key?) 'keyId': key.keyId,
+      if (mouseButton case final button?) 'mouseButton': button.name,
       'ctrl': ctrl,
       'alt': alt,
       'shift': shift,
@@ -71,6 +114,21 @@ class KeyBinding {
   }
 
   static KeyBinding? fromJson(Map<String, dynamic> json) {
+    if (json.containsKey('mouseButton')) {
+      for (final button in ShortcutMouseButton.values) {
+        if (json['mouseButton'] == button.name) {
+          return KeyBinding.mouse(
+            button,
+            ctrl: json['ctrl'] == true,
+            alt: json['alt'] == true,
+            shift: json['shift'] == true,
+            meta: json['meta'] == true,
+          );
+        }
+      }
+      return null;
+    }
+
     final Object? rawKeyId = json['keyId'];
     final int? keyId = rawKeyId is num
         ? rawKeyId.toInt()
@@ -96,7 +154,7 @@ class KeyBinding {
     if (alt) parts.add('Alt');
     if (shift) parts.add('Shift');
     if (meta) parts.add(_metaLabel);
-    parts.add(keyLabel(key));
+    parts.add(mouseButton?.label ?? keyLabel(key!));
     return parts.join(' + ');
   }
 
@@ -144,6 +202,7 @@ class KeyBinding {
   bool operator ==(Object other) {
     return other is KeyBinding &&
         other.key == key &&
+        other.mouseButton == mouseButton &&
         other.ctrl == ctrl &&
         other.alt == alt &&
         other.shift == shift &&
@@ -151,7 +210,7 @@ class KeyBinding {
   }
 
   @override
-  int get hashCode => Object.hash(key, ctrl, alt, shift, meta);
+  int get hashCode => Object.hash(key, mouseButton, ctrl, alt, shift, meta);
 }
 
 /// 应用导航与刷题页可绑定快捷键的动作。
@@ -497,6 +556,9 @@ class ShortcutConfig {
   static List<KeyBinding> bindingsFor(ShortcutAction action) {
     return _overrides[action] ?? action.defaultBindings;
   }
+
+  static bool matchesMouse(ShortcutAction action, KeyBinding binding) =>
+      binding.mouseButton != null && bindingsFor(action).contains(binding);
 
   /// 已绑定的动作数量，用于设置页展示。
   static int get boundActionCount {

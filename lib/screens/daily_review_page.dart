@@ -24,6 +24,7 @@ import '../widgets/daily_review_celebration_dialog.dart';
 import '../widgets/daily_review_plan_dialog.dart';
 import '../widgets/flashcard_flip_card.dart';
 import '../widgets/image_view.dart';
+import '../widgets/mouse_shortcut_region.dart';
 import '../widgets/navigation_shortcuts.dart';
 
 /// 百词斩风格：每日抽题与记忆曲线刷题页面
@@ -240,32 +241,45 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
     });
   }
 
-  bool _matchesShortcut(ShortcutAction action, KeyEvent event) =>
-      ShortcutConfig.bindingsFor(
-        action,
-      ).any((binding) => binding.matches(event.logicalKey));
-
   KeyEventResult _handleReviewShortcut(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    return _runReviewShortcut(
+          (action) =>
+              ShortcutConfig.bindingsFor(action)
+                  .any((binding) => binding.matches(event.logicalKey)),
+          optionKey: event.logicalKey,
+        )
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
+  }
+
+  bool _handleMouseShortcut(KeyBinding binding) => _runReviewShortcut(
+    (action) => ShortcutConfig.matchesMouse(action, binding),
+  );
+
+  bool _runReviewShortcut(
+    bool Function(ShortcutAction) matches, {
+    LogicalKeyboardKey? optionKey,
+  }) {
     final item = _currentItem;
-    if (event is! KeyDownEvent ||
-        item == null ||
+    if (item == null ||
         _loading ||
         _errorMessage != null ||
         _submitting ||
         ModalRoute.of(context)?.isCurrent == false ||
         isShortcutTextInputFocused()) {
-      return KeyEventResult.ignored;
+      return false;
     }
 
     if (_canRate) {
       for (final action in ShortcutConfig.actionsByPriority) {
         final rating = _reviewRatings[action];
-        if (rating != null && _matchesShortcut(action, event)) {
+        if (rating != null && matches(action)) {
           unawaited(_onRatingSelected(rating));
-          return KeyEventResult.handled;
+          return true;
         }
       }
-      return KeyEventResult.ignored;
+      return false;
     }
 
     final isFlashcard = item.itemType == ReviewItemType.flashcard;
@@ -275,32 +289,33 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
         !question.isSubjective &&
         question.option != null) {
       final options = QuestionDetailController.getOptionJson(question);
-      final index = ShortcutConfig.resolveOptionIndex(event.logicalKey, options);
+      final index = optionKey == null
+          ? null
+          : ShortcutConfig.resolveOptionIndex(optionKey, options);
       final option = index == null ? null : options[index];
       if (option is Map) {
         _selectChoice(
           option['key']?.toString() ?? '',
           isMulti: _isMultiChoice(question),
         );
-        return KeyEventResult.handled;
+        return true;
       }
-      if (_selectedOptions.isNotEmpty &&
-          _matchesShortcut(ShortcutAction.submitAnswer, event)) {
+      if (_selectedOptions.isNotEmpty && matches(ShortcutAction.submitAnswer)) {
         _submitChoices();
-        return KeyEventResult.handled;
+        return true;
       }
-      return KeyEventResult.ignored;
+      return false;
     }
 
-    if (!_matchesShortcut(ShortcutAction.submitAnswer, event)) {
-      return KeyEventResult.ignored;
+    if (!matches(ShortcutAction.submitAnswer)) {
+      return false;
     }
     if (isFlashcard) {
       _flashcardKey.currentState?.flip();
     } else {
       _revealAnswer();
     }
-    return KeyEventResult.handled;
+    return true;
   }
 
   void _revealAnswer() => setState(() => _isAnswerRevealed = true);
@@ -500,7 +515,12 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => MouseShortcutRegion(
+    onShortcut: _handleMouseShortcut,
+    child: _buildPage(context),
+  );
+
+  Widget _buildPage(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isFlashcard = _currentItem?.itemType == ReviewItemType.flashcard;
