@@ -101,7 +101,8 @@ Future<bool> resumeLastStudyQuestion(
 
   await Navigator.push(
     context,
-    adaptivePageRoute(
+    studyPageRoute(
+      context,
       builder: (context) =>
           QuestionGridPage(chapter: chapter!, directJump: true),
     ),
@@ -386,7 +387,8 @@ class _ChoosedSubjectsPageState extends State<ChoosedSubjectsPage> {
         _saveLastProgress(chapter.subjectId, chapter.id);
         await Navigator.push(
           context,
-          adaptivePageRoute(
+          studyPageRoute(
+            context,
             builder: (context) =>
                 QuestionGridPage(chapter: chapter, directJump: false),
           ),
