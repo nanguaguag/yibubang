@@ -7,9 +7,10 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   List<LogicalKeyboardKey> keysOf(ShortcutAction action) {
-    return ShortcutConfig.bindingsFor(
-      action,
-    ).map((KeyBinding binding) => binding.key).toList();
+    return ShortcutConfig.bindingsFor(action)
+        .map((KeyBinding binding) => binding.key)
+        .whereType<LogicalKeyboardKey>()
+        .toList();
   }
 
   test('数字键与字母键映射到选项序号', () {
