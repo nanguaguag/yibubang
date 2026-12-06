@@ -1,3 +1,4 @@
+import 'package:yibubang/services/sync_cancellation.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -57,6 +58,59 @@ void main() {
     }),
     200,
   );
+
+  test('云下行小事务断点恢复，保留前台编辑并在整页结束后推进游标', () async {
+    final page = <String, dynamic>{
+      'next_cursor': 250,
+      'high_watermark': 250,
+      'has_more': false,
+      'pull_questions': [
+        for (var i = 0; i < 250; i++)
+          {'id': 'chunk-$i', 'status': 1, 'updated_at': 1},
+      ],
+      'pull_activities': <dynamic>[],
+    };
+    var chunks = 0;
+    await expectLater(
+      CloudOutbox.mergePageBatched(
+        db,
+        'u',
+        page,
+        0,
+        onChunkCommitted: () {
+          if (++chunks == 1) throw const SyncCancelled();
+        },
+      ),
+      throwsA(isA<SyncCancelled>()),
+    );
+    expect(await CloudOutbox.pullCursor(db, 'u'), 0);
+    expect((await db.query('Question')).length, 100);
+    await db.update(
+      'Question',
+      {'status': 2, 'user_answer': 'B'},
+      where: 'id=?',
+      whereArgs: ['chunk-0'],
+    );
+    final pending = (await CloudOutbox.pendingPage(db, 'u'))!;
+    await CloudOutbox.mergePageBatched(
+      db,
+      'u',
+      pending,
+      pending['_previous'] as int,
+    );
+    expect(await CloudOutbox.pullCursor(db, 'u'), 250);
+    expect(await CloudOutbox.pendingPage(db, 'u'), isNull);
+    expect((await db.query('Question')).length, 250);
+    expect(
+      (await db.query(
+        'Question',
+        where: 'id=?',
+        whereArgs: ['chunk-0'],
+      )).single['status'],
+      2,
+    );
+    expect((await db.query('CloudSyncContext')).single['applying'], 0);
+  });
 
   test('保留笔记清空状态、复习与官方义务，旧云页不复活答案流水', () async {
     await db.insert('Question', {
@@ -391,7 +445,10 @@ void main() {
         lengths.add((body['mutations'] as List).length);
         if (calls == 0) {
           expect(body['push_only'], true);
-          expect(req.headers['Content-Encoding'] ?? req.headers['content-encoding'], 'gzip');
+          expect(
+            req.headers['Content-Encoding'] ?? req.headers['content-encoding'],
+            'gzip',
+          );
         }
         if (++calls == 2) return http.Response('failed', 500);
         return response(body);

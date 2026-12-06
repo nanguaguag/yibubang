@@ -8,6 +8,7 @@ import '../../services/note_service.dart';
 import '../../widgets/flashcard_edit_dialog.dart';
 import '../../widgets/image_view.dart';
 import '../../widgets/note_editor_sheet.dart';
+import 'question_section_style.dart';
 
 /// 题目笔记展示与管理组件
 class QuestionNoteView extends StatefulWidget {
@@ -224,7 +225,6 @@ class QuestionNoteViewState extends State<QuestionNoteView> {
 
   @override
   Widget build(BuildContext context) {
-    const Color orangeAccent = Color(0xFFB39D6B);
     final theme = Theme.of(context);
 
     return Column(
@@ -233,14 +233,14 @@ class QuestionNoteViewState extends State<QuestionNoteView> {
         const SizedBox(height: 10),
         Row(
           children: [
-            const Icon(Icons.edit_note, color: orangeAccent, size: 24),
+            const Icon(Icons.edit_note, color: questionSectionGold, size: 24),
             const SizedBox(width: 6),
             Text(
               '我的笔记',
               style: const TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
-                color: orangeAccent,
+                color: questionSectionGold,
               ),
             ),
             if (_notes.isNotEmpty) ...[
@@ -248,7 +248,7 @@ class QuestionNoteViewState extends State<QuestionNoteView> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                 decoration: BoxDecoration(
-                  color: orangeAccent.withValues(alpha: 0.2),
+                  color: questionSectionGold.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
@@ -256,7 +256,7 @@ class QuestionNoteViewState extends State<QuestionNoteView> {
                   style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.bold,
-                    color: orangeAccent,
+                    color: questionSectionGold,
                   ),
                 ),
               ),

@@ -74,6 +74,19 @@ set_target_properties(${BINARY_NAME}
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# flutter_secure_storage_linux 1.x ships a JSON header with deprecated
+# literal-operator syntax. Keep this warning visible without failing the
+# build of this plugin; retain -Werror for other warnings and targets.
+if(TARGET flutter_secure_storage_linux_plugin AND CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$")
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag("-Wno-error=deprecated-literal-operator"
+    YIBUBANG_HAS_NO_ERROR_DEPRECATED_LITERAL_OPERATOR)
+  if(YIBUBANG_HAS_NO_ERROR_DEPRECATED_LITERAL_OPERATOR)
+    target_compile_options(flutter_secure_storage_linux_plugin PRIVATE
+      -Wno-error=deprecated-literal-operator)
+  endif()
+endif()
+
 
 # === Installation ===
 # By default, "installing" just makes a relocatable bundle in the build

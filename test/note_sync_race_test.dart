@@ -69,7 +69,17 @@ void main() {
     await prepare(n);
     final bodies = <String>[];
     await http.runWithClient(
-      () => NoteService.instance.processQueue(),
+      () async {
+        await NoteService.instance.processQueue();
+        // 自动队列有时间预算；编辑后新义务允许由下一轮消费。
+        // 显式等待队列完成，避免全量并发测试的设备负载决定断言结果。
+        final deadline = DateTime.now().add(const Duration(seconds: 15));
+        while ((await db.query('Notes')).single['sync_status'] != 0 &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await NoteService.instance.processQueue();
+        }
+      },
       () => MockClient((req) async {
         if (req.url.path.endsWith('/uploads')) {
           await NoteService.instance.saveNote(

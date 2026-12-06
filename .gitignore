@@ -76,3 +76,5 @@ yibubang-web/
 *.keystore
 **/key.properties
 
+# Synthetic SQLite crash-recovery regression fixture
+!test/fixtures/bank_hot_journal.zip

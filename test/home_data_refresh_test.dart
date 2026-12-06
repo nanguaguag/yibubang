@@ -1,15 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:yibubang/db/user_database_coordinator.dart';
 import 'package:yibubang/models/answer_statistics.dart';
 import 'package:yibubang/screens/choosed_subjects_page.dart';
 import 'package:yibubang/screens/statistics_page.dart';
 import 'package:yibubang/services/cloud_sync_service.dart';
+import 'package:yibubang/services/sync_debug_log.dart';
+
 import 'support/startup_fixture.dart';
 
 void main() {
@@ -180,14 +184,23 @@ void main() {
     await showCourses(tester);
     final before = cloud.dataRevision.value;
     var requests = 0;
+    const privatePayload = 'private-response-fixture';
     await tester.runAsync(
       () => http.runWithClient(
         () async {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setBool(SyncDebugLog.enabledKey, true);
           final result = await cloud.sync();
           expect(result.success, false);
+          final log = SyncDebugLog.instance;
+          await log.record('fixture end');
+          final diagnostics = log.entries(prefs).join('\n');
+          expect(diagnostics, contains('ERROR [医不帮多端同步] 执行多端同步'));
+          expect(diagnostics, contains('Exception: HttpException'));
+          expect(diagnostics, isNot(contains(privatePayload)));
         },
         () => MockClient((req) async {
-          if (++requests == 2) return http.Response('failure', 500);
+          if (++requests == 2) return http.Response(privatePayload, 500);
           return page(
             req,
             cursor: 1,

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -339,9 +340,8 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('切换章节失败：$e')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('切换章节失败：$e')));
       }
     } finally {
       if (!installed) next?.dispose();
@@ -381,9 +381,8 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
           }
         } catch (e) {
           if (context.mounted) {
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text('保存或交卷失败：$e')));
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text('保存或交卷失败：$e')));
           }
         } finally {
           if (!popped) _isLeaving = false;
@@ -393,9 +392,8 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
         valueListenable: _controller.fontScaleNotifier,
         builder: (context, fontScale, child) {
           return MediaQuery(
-            data: MediaQuery.of(
-              context,
-            ).copyWith(textScaler: TextScaler.linear(fontScale)),
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(fontScale)),
             child: child!,
           );
         },
@@ -433,42 +431,44 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
                     behavior: MyCustomScrollBehavior(),
                     child: Stack(
                       children: [
-                        Listener(
-                          behavior: HitTestBehavior.translucent,
-                          onPointerUp: (_) => _handleTriggerRelease(),
-                          onPointerPanZoomEnd: (_) => _handleTriggerRelease(),
-                          onPointerCancel: _handlePointerCancel,
-                          child: NotificationListener<ScrollNotification>(
-                            onNotification: _handleScrollNotification,
-                            child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 320),
-                              switchInCurve: Curves.easeOutCubic,
-                              switchOutCurve: Curves.easeInCubic,
-                              transitionBuilder: (child, animation) {
-                                final inOffset = Tween<Offset>(
-                                  begin: Offset(_transitionDirection, 0.0),
-                                  end: Offset.zero,
-                                ).animate(animation);
-                                return SlideTransition(
-                                  position: inOffset,
-                                  child: child,
-                                );
-                              },
-                              child: KeyedSubtree(
-                                key: _chapterKey,
-                                child: PageView.builder(
-                                  controller: _controller.pageController,
-                                  onPageChanged: _controller.onPageChanged,
-                                  itemCount: _questions.length,
-                                  itemBuilder: (context, index) {
-                                    return QuestionPageItem(
-                                      key: ValueKey(_questions[index].id),
-                                      question: _questions[index],
-                                      userQuestion: _userQuestions[index],
-                                      index: index,
-                                      controller: _controller,
-                                    );
-                                  },
+                        _buildDesktopNavigation(
+                          Listener(
+                            behavior: HitTestBehavior.translucent,
+                            onPointerUp: (_) => _handleTriggerRelease(),
+                            onPointerPanZoomEnd: (_) => _handleTriggerRelease(),
+                            onPointerCancel: _handlePointerCancel,
+                            child: NotificationListener<ScrollNotification>(
+                              onNotification: _handleScrollNotification,
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 320),
+                                switchInCurve: Curves.easeOutCubic,
+                                switchOutCurve: Curves.easeInCubic,
+                                transitionBuilder: (child, animation) {
+                                  final inOffset = Tween<Offset>(
+                                    begin: Offset(_transitionDirection, 0.0),
+                                    end: Offset.zero,
+                                  ).animate(animation);
+                                  return SlideTransition(
+                                    position: inOffset,
+                                    child: child,
+                                  );
+                                },
+                                child: KeyedSubtree(
+                                  key: _chapterKey,
+                                  child: PageView.builder(
+                                    controller: _controller.pageController,
+                                    onPageChanged: _controller.onPageChanged,
+                                    itemCount: _questions.length,
+                                    itemBuilder: (context, index) {
+                                      return QuestionPageItem(
+                                        key: ValueKey(_questions[index].id),
+                                        question: _questions[index],
+                                        userQuestion: _userQuestions[index],
+                                        index: index,
+                                        controller: _controller,
+                                      );
+                                    },
+                                  ),
                                 ),
                               ),
                             ),
@@ -490,8 +490,6 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
 
                         // 章节切换成功顶部悬浮通知
                         _buildFloatingSwitchBanner(),
-
-                        _buildDesktopNavigation(),
                       ],
                     ),
                   ),
@@ -811,101 +809,97 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
     );
   }
 
-  Widget _buildDesktopNavigation() {
+  Widget _buildDesktopNavigation(Widget pageView) {
     switch (defaultTargetPlatform) {
       case TargetPlatform.macOS:
       case TargetPlatform.windows:
       case TargetPlatform.linux:
         return ValueListenableBuilder<int>(
           valueListenable: _controller.currentPageNotifier,
-          builder: (context, currentPage, _) {
-            final bool isAtFirst = currentPage == 0;
-            final bool isAtLast = currentPage >= _questions.length - 1;
-            final bool canPrev = !isAtFirst || _prevChapter != null;
-            final bool canNext = !isAtLast || _nextChapter != null;
-
-            return Stack(
-              children: [
-                Positioned(
-                  bottom: 20,
-                  left: 20,
-                  child: Tooltip(
-                    message: isAtFirst && _prevChapter != null
-                        ? '返回上一章：${_prevChapter!.name}'
-                        : '上一题',
-                    child: ElevatedButton(
-                      onPressed: !canPrev
-                          ? null
-                          : () {
-                              if (!isAtFirst) {
-                                _controller.previousPage();
-                              } else if (_prevChapter != null) {
-                                _switchToChapter(
-                                  _prevChapter!,
-                                  toFirstQuestion: false,
-                                );
-                              }
-                            },
-                      style: ElevatedButton.styleFrom(
-                        shape: const CircleBorder(),
-                        padding: const EdgeInsets.all(15),
-                        elevation: 3,
-                        backgroundColor: isAtFirst && _prevChapter != null
-                            ? Theme.of(context).colorScheme.primaryContainer
-                            : null,
-                      ),
-                      child: Icon(
-                        isAtFirst && _prevChapter != null
-                            ? Icons.keyboard_double_arrow_left_rounded
-                            : Icons.arrow_left,
-                        size: 50,
+          child: pageView,
+          builder: (context, currentPage, child) {
+            final atFirst = currentPage == 0;
+            final atLast = currentPage >= _questions.length - 1;
+            final previousChapter = atFirst ? _prevChapter : null;
+            final nextChapter = atLast ? _nextChapter : null;
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                final narrow = constraints.maxWidth < 640;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Padding(
+                      padding: narrow
+                          ? const EdgeInsets.only(bottom: 48)
+                          : const EdgeInsets.symmetric(horizontal: 64),
+                      child: child!,
+                    ),
+                    Align(
+                      alignment: narrow
+                          ? AlignmentDirectional.bottomStart
+                          : AlignmentDirectional.centerStart,
+                      child: SizedBox(
+                        width: 64,
+                        child: Center(
+                          heightFactor: 1,
+                          child: IconButton(
+                            tooltip: previousChapter == null
+                                ? '上一题'
+                                : '返回上一章：${previousChapter.name}',
+                            icon: Icon(
+                              previousChapter == null
+                                  ? Icons.chevron_left
+                                  : Icons.keyboard_double_arrow_left_rounded,
+                            ),
+                            onPressed: !atFirst
+                                ? _controller.previousPage
+                                : previousChapter == null
+                                ? null
+                                : () => _switchToChapter(
+                                    previousChapter,
+                                    toFirstQuestion: false,
+                                  ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-                Positioned(
-                  bottom: 20,
-                  right: 20,
-                  child: Tooltip(
-                    message: isAtLast && _nextChapter != null
-                        ? '进入下一章：${_nextChapter!.name}'
-                        : '下一题',
-                    child: ElevatedButton(
-                      onPressed: !canNext
-                          ? null
-                          : () {
-                              if (!isAtLast) {
-                                _controller.nextPage();
-                              } else if (_nextChapter != null) {
-                                _switchToChapter(
-                                  _nextChapter!,
-                                  toFirstQuestion: true,
-                                );
-                              }
-                            },
-                      style: ElevatedButton.styleFrom(
-                        shape: const CircleBorder(),
-                        padding: const EdgeInsets.all(15),
-                        elevation: 3,
-                        backgroundColor: isAtLast && _nextChapter != null
-                            ? Theme.of(context).colorScheme.primaryContainer
-                            : null,
-                      ),
-                      child: Icon(
-                        isAtLast && _nextChapter != null
-                            ? Icons.keyboard_double_arrow_right_rounded
-                            : Icons.arrow_right,
-                        size: 50,
+                    Align(
+                      alignment: narrow
+                          ? AlignmentDirectional.bottomEnd
+                          : AlignmentDirectional.centerEnd,
+                      child: SizedBox(
+                        width: 64,
+                        child: Center(
+                          heightFactor: 1,
+                          child: IconButton(
+                            tooltip: nextChapter == null
+                                ? '下一题'
+                                : '进入下一章：${nextChapter.name}',
+                            icon: Icon(
+                              nextChapter == null
+                                  ? Icons.chevron_right
+                                  : Icons.keyboard_double_arrow_right_rounded,
+                            ),
+                            onPressed: !atLast
+                                ? _controller.nextPage
+                                : nextChapter == null
+                                ? null
+                                : () => _switchToChapter(
+                                    nextChapter,
+                                    toFirstQuestion: true,
+                                  ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-              ],
+                  ],
+                );
+              },
             );
           },
         );
       default:
-        return const SizedBox.shrink();
+        return pageView;
     }
   }
 }

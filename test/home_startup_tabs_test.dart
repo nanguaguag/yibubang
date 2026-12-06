@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -208,7 +209,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('默认和自定义快捷键都打开 AI 搜索并聚焦；鼠标切换不抢焦点', (tester) async {
+  testWidgets('鼠标和自定义快捷键都能在 Windows 聚焦 AI 搜索', (tester) async {
     await mount(tester);
     final field = find.byKey(const ValueKey('ai_input'));
     await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
@@ -224,8 +225,12 @@ void main() {
     expect(find.byType(ChoosedSubjectsPage), findsOneWidget);
     expect(composerFocus.hasFocus, isFalse);
 
-    await select(tester, 'AI 搜索');
-    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
+    await tester.tap(
+      find.descendant(of: find.byType(NavigationRail), matching: find.text('AI 搜索')),
+      kind: PointerDeviceKind.mouse,
+    );
+    await pumpUntil(tester, () => composerFocus.hasFocus);
+    await select(tester, '我的课程');
 
     await tester.runAsync(
       () => ShortcutConfig.assignBinding(
@@ -236,10 +241,11 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.f6);
     await pumpUntil(
       tester,
-      () => tester.widget<TextField>(field).focusNode!.hasFocus,
+      () => field.evaluate().isNotEmpty &&
+          tester.widget<TextField>(field).focusNode!.hasFocus,
     );
     await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }, variant: TargetPlatformVariant({TargetPlatform.windows}));
 
   testWidgets('首页 Space 恢复保存的题目，输入时不会跳转', (tester) async {
     final prefs = await SharedPreferences.getInstance();

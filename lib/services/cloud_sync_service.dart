@@ -8,9 +8,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseException;
 
 import '../db/data_transfer.dart';
+import '../db/question_bank_manager.dart';
 import '../db/cloud_outbox.dart';
 import '../db/database_helper.dart';
 import 'cloud_backup_service.dart';
+import 'sync_cancellation.dart';
 import 'sync_debug_log.dart';
 
 /// 云服务健康检查状态
@@ -180,9 +182,11 @@ class CloudSyncService extends ChangeNotifier {
 
   /// 设置自动同步开关
   Future<void> setAutoSync(bool value) async {
+    if (!value) SyncCancellation.settingDisabled(_keyAutoSync);
     _autoSync = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyAutoSync, value);
+    if (value) SyncCancellation.settingEnabled(_keyAutoSync);
     notifyListeners();
   }
 
@@ -350,7 +354,22 @@ class CloudSyncService extends ChangeNotifier {
   }
 
   /// 执行双向增量同步 (Push & Pull)
-  Future<SyncResult> sync({bool force = false}) async {
+  Future<SyncResult> sync({bool force = false, bool automatic = false}) async {
+    final owner = _userId;
+    final token = _deviceToken;
+    final task = SyncCancellation(
+      settings: automatic ? {_keyAutoSync} : {},
+      automatic: automatic,
+      stillValid: () => _userId == owner && _deviceToken == token,
+    );
+    try {
+      return await task.run(() => _sync(force: force));
+    } on SyncCancelled {
+      return SyncResult(success: false, message: '同步已暂停');
+    }
+  }
+
+  Future<SyncResult> _sync({bool force = false}) async {
     if (!isConfigured) {
       return SyncResult(success: false, message: '未开启云同步');
     }
@@ -375,7 +394,9 @@ class CloudSyncService extends ChangeNotifier {
           (page['pull_spaced_items'] as List? ?? const []).isNotEmpty ||
           (page['pull_review_plans'] as List? ?? const []).isNotEmpty ||
           (page['pull_notes'] as List? ?? const []).isNotEmpty ||
-          (page['pull_deleted_notes'] as List? ?? const []).isNotEmpty;
+          (page['pull_deleted_notes'] as List? ?? const []).isNotEmpty ||
+          (page['pull_saved_comments'] as List? ?? const []).isNotEmpty ||
+          (page['pull_deleted_saved_comments'] as List? ?? const []).isNotEmpty;
     }
 
     try {
@@ -402,9 +423,22 @@ class CloudSyncService extends ChangeNotifier {
         );
       }
 
+      final pendingPage = await CloudOutbox.pendingPage(userDb, owner);
+      if (pendingPage != null) {
+        await CloudOutbox.mergePageBatched(
+          userDb,
+          owner,
+          pendingPage,
+          pendingPage['_previous'] as int,
+          onChunkCommitted: () => trackCommittedData(pendingPage),
+        );
+        trackPage(pendingPage);
+        cursor = await CloudOutbox.pullCursor(userDb, owner);
+      }
       int serverTime = 0;
       int batchLimit = 500;
       do {
+        await SyncCancellation.checkpoint();
         final chunk = await CloudOutbox.page(
           userDb,
           owner,
@@ -442,9 +476,7 @@ class CloudSyncService extends ChangeNotifier {
                       e.message.contains('HTTP 504')));
           if (isRetryableBatchError && chunk.length > 100 && batchLimit > 100) {
             batchLimit = batchLimit >= 400 ? 150 : 50;
-            debugPrint(
-              '[cloud-sync] 批次过大触发服务端限制，自动缩减单批大小至 $batchLimit 条重试...',
-            );
+            debugPrint('[cloud-sync] 批次过大触发服务端限制，自动缩减单批大小至 $batchLimit 条重试...');
             continue;
           }
           rethrow;
@@ -463,10 +495,17 @@ class CloudSyncService extends ChangeNotifier {
           ),
         );
         if (data['push_only'] != true && data['next_cursor'] != null) {
-          await CloudOutbox.mergePage(userDb, owner, data, cursor);
+          await CloudOutbox.mergePageBatched(
+            userDb,
+            owner,
+            data,
+            cursor,
+            onChunkCommitted: () => trackCommittedData(data),
+          );
           trackCommittedData(data);
           cursor = data['next_cursor'] as int;
           while (data['has_more'] == true) {
+            await SyncCancellation.checkpoint();
             final response = await _request(
               '/api/sync',
               method: 'POST',
@@ -480,7 +519,13 @@ class CloudSyncService extends ChangeNotifier {
               },
             );
             final page = response['data'] as Map<String, dynamic>;
-            await CloudOutbox.mergePage(userDb, owner, page, cursor);
+            await CloudOutbox.mergePageBatched(
+              userDb,
+              owner,
+              page,
+              cursor,
+              onChunkCommitted: () => trackCommittedData(page),
+            );
             trackCommittedData(page);
             cursor = page['next_cursor'] as int;
             trackPage(page);
@@ -493,16 +538,20 @@ class CloudSyncService extends ChangeNotifier {
         after = chunk.isEmpty ? through : chunk.last['seq'] as int;
       } while (after < through);
 
-      // 数据已逐页原子合并；仅当真正拉取到题目变动（pulledQuestions > 0）时，才重算相关题库的章节投影。
-      // 纯流水（Activities）拉取不改动题目作答状态与计数，无需对题库执行昂贵的 ATTACH 全量重算。
+      // 每个小事务内由 QuestionProjection 触发器增量维护计数。
+      // 仅补建缺失/过期投影；已有同源投影只检查指纹，避免同步后再整库重算。
       if (pulledQuestions > 0) {
         if (affectedBankIds.isEmpty) {
           final active = prefs.getString('activeBankId');
           if (active != null && active.isNotEmpty) affectedBankIds.add(active);
         }
         for (final bank in affectedBankIds) {
+          await SyncCancellation.checkpoint();
           try {
-            await rebuildQuestionCount(bankId: bank);
+            await ensureQuestionCountProjection(
+              bank,
+              bankPath: await QuestionBankDatabaseManager().pathFor(bank),
+            );
           } catch (e) {
             debugPrint('[cloud-sync] 重算题库 $bank 统计跳过: $e');
           }
@@ -514,6 +563,7 @@ class CloudSyncService extends ChangeNotifier {
       await prefs.setInt(_keyLastSyncTime, _lastSyncTime);
 
       // 6. 检查并按需在后台执行 R2 整库周期冷备
+      await SyncCancellation.checkpoint();
       unawaited(CloudBackupService.instance.checkAndRunAutoBackup());
 
       final result = SyncResult(
@@ -531,17 +581,24 @@ class CloudSyncService extends ChangeNotifier {
       unawaited(SyncDebugLog.instance.record('医不帮多端同步 · $result'));
       return result;
     } catch (e, stackTrace) {
-      _lastError = e.toString();
+      final message = e.toString();
+      _lastError = message;
+      if (e is SyncCancelled) {
+        unawaited(SyncDebugLog.instance.record('医不帮多端同步 · 已暂停'));
+        return SyncResult(success: false, message: message);
+      }
       debugPrint('[cloud-sync] 同步异常: ${e.runtimeType}');
       final sqliteCode = e is DatabaseException ? e.getResultCode() : null;
-      unawaited(SyncDebugLog.instance.recordError(
-        area: '医不帮多端同步',
-        action: '执行多端同步',
-        error: e,
-        stackTrace: stackTrace,
-        sqliteCode: sqliteCode,
-      ));
-      return SyncResult(success: false, message: e.toString());
+      unawaited(
+        SyncDebugLog.instance.recordError(
+          area: '医不帮多端同步',
+          action: '执行多端同步',
+          error: e,
+          stackTrace: stackTrace,
+          sqliteCode: sqliteCode,
+        ),
+      );
+      return SyncResult(success: false, message: message);
     } finally {
       _isSyncing = false;
       // 后续页失败时，之前已提交的页仍需刷新；每次同步最多失效一次。
@@ -632,8 +689,10 @@ class CloudSyncService extends ChangeNotifier {
           headers['Authorization'] = 'Bearer $_deviceToken';
         }
 
+        await SyncCancellation.checkpoint();
         final http.Response res;
         final client = http.Client();
+        final task = SyncCancellation.current;
         try {
           if (method == 'POST') {
             Object? requestBody;
@@ -650,15 +709,17 @@ class CloudSyncService extends ChangeNotifier {
                 requestBody = rawBytes;
               }
             }
-            res = await client
-                .post(
-                  uri,
-                  headers: headers,
-                  body: requestBody,
-                )
+            final pending = client
+                .post(uri, headers: headers, body: requestBody)
                 .timeout(timeout);
+            res = task == null
+                ? await pending
+                : await task.read(pending, client.close);
           } else {
-            res = await client.get(uri, headers: headers).timeout(timeout);
+            final pending = client.get(uri, headers: headers).timeout(timeout);
+            res = task == null
+                ? await pending
+                : await task.read(pending, client.close);
           }
         } finally {
           client.close();
@@ -689,6 +750,8 @@ class CloudSyncService extends ChangeNotifier {
             throw HttpException('请求失败: HTTP ${res.statusCode} ($rawBody)');
           }
         }
+      } on SyncCancelled {
+        rethrow;
       } on HttpException catch (e) {
         sw.stop();
         // 关键：服务端明确返回了 HTTP 状态码（如 401 鉴权失败、500 服务端报错等）

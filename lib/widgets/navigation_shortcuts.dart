@@ -75,14 +75,12 @@ class HomeTabShortcuts extends StatefulWidget {
     super.key,
     required this.tabIndexes,
     required this.onSelected,
-    this.onTabActionTriggered,
     this.onResumeLastStudy,
     required this.child,
   });
 
   final Map<ShortcutAction, int?> tabIndexes;
   final ValueChanged<int> onSelected;
-  final ValueChanged<ShortcutAction>? onTabActionTriggered;
   final VoidCallback? onResumeLastStudy;
   final Widget child;
 
@@ -115,7 +113,6 @@ class _HomeTabShortcutsState extends State<HomeTabShortcuts> {
       final index = widget.tabIndexes[action];
       if (index != null) {
         widget.onSelected(index);
-        widget.onTabActionTriggered?.call(action);
         return true;
       }
       if (action == ShortcutAction.resumeLastStudy &&

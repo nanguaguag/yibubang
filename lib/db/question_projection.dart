@@ -12,6 +12,10 @@ class QuestionProjection {
       'CREATE INDEX IF NOT EXISTS idx_question_relations_id ON QuestionRelations(question_id)',
     );
     await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_question_relations_chapter '
+      'ON QuestionRelations(bank_id,chapter_id)',
+    );
+    await db.execute(
       'CREATE TABLE IF NOT EXISTS QuestionProjectionState(bank_id TEXT PRIMARY KEY, source_stamp TEXT NOT NULL)',
     );
     for (final event in ['INSERT', 'UPDATE', 'DELETE']) {

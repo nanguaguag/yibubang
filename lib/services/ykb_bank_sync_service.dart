@@ -1,3 +1,4 @@
+import 'sync_cancellation.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -37,17 +38,22 @@ class SyncPacing {
 
   Future<void> requestDelay() async {
     if (jitterEnabled && jitterMaxMs > 0) {
-      await Future.delayed(
-        Duration(milliseconds: _rand(jitterMinMs, jitterMaxMs)),
-      );
+      await _delay(Duration(milliseconds: _rand(jitterMinMs, jitterMaxMs)));
     }
   }
 
   Future<void> chapterDelay() async {
     if (pacingEnabled && pacingMaxMs > 0) {
-      await Future.delayed(
-        Duration(milliseconds: _rand(pacingMinMs, pacingMaxMs)),
-      );
+      await _delay(Duration(milliseconds: _rand(pacingMinMs, pacingMaxMs)));
+    }
+  }
+
+  static Future<void> _delay(Duration duration) async {
+    final task = SyncCancellation.current;
+    if (task != null) {
+      await task.delay(duration);
+    } else {
+      await Future<void>.delayed(duration);
     }
   }
 
@@ -98,6 +104,7 @@ class YkbBankSyncService {
       onProgress?.call(progress.stage, progress.completed, progress.total);
       onBankProgress?.call(progress);
     }
+
     report(const BankProgress(stage: '拉取身份树'));
     final nodes = await creation.identities();
     final root = BankIdentityNode.find(nodes, bank.identityId);
@@ -105,13 +112,19 @@ class YkbBankSyncService {
     final directory = await Directory.systemTemp.createTemp('bank-rebuild-');
     try {
       final file = await creation.build(
-        root: root, bankId: bank.bankId, name: bank.name,
+        root: root,
+        bankId: bank.bankId,
+        name: bank.name,
         version: QuestionBankFileService.nextVersion(bank.version),
-        directory: directory, pacing: pacing, onProgress: report,
+        directory: directory,
+        pacing: pacing,
+        onProgress: report,
       );
       report(const BankProgress(stage: '校验并安装题库'));
       final installed = await QuestionBankRepository().importFile(
-        file.path, expectedBankId: bank.bankId, updateEnabled: false,
+        file.path,
+        expectedBankId: bank.bankId,
+        updateEnabled: false,
       );
       report(const BankProgress(stage: '重建完成', finished: true));
       return installed;
@@ -160,6 +173,8 @@ class YkbBankSyncService {
         message: message,
         questions: _asList(data),
       );
+    } on SyncCancelled {
+      rethrow;
     } catch (e) {
       return YkbChapterFetchResult(code: 'ERR', message: e.toString());
     }
@@ -330,8 +345,12 @@ class YkbBankSyncService {
         FOREIGN KEY (subject_id) REFERENCES Subject(id),
         FOREIGN KEY (chapter_id) REFERENCES Chapter(id))
     ''');
-    await db.execute('CREATE INDEX idx_identity_question_question ON IdentityQuestion(question_id)');
-    await db.execute('CREATE INDEX idx_identity_question_chapter ON IdentityQuestion(identity_id, subject_id, chapter_id)');
+    await db.execute(
+      'CREATE INDEX idx_identity_question_question ON IdentityQuestion(question_id)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_identity_question_chapter ON IdentityQuestion(identity_id, subject_id, chapter_id)',
+    );
   }
 
   static List<Map<String, dynamic>> _asList(dynamic data) {

@@ -12,6 +12,7 @@ import '../db/database_helper.dart';
 import '../db/cloud_outbox.dart';
 import '../models/cloud_backup.dart';
 import 'cloud_sync_service.dart';
+import 'sync_cancellation.dart';
 
 /// Cloudflare R2 整库冷备快照管理服务
 class CloudBackupService extends ChangeNotifier {
@@ -42,8 +43,10 @@ class CloudBackupService extends ChangeNotifier {
 
   /// 设置自动备份开关
   Future<void> setAutoEnabled(bool enabled) async {
+    if (!enabled) SyncCancellation.settingDisabled(keyAutoEnabled);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(keyAutoEnabled, enabled);
+    if (enabled) SyncCancellation.settingEnabled(keyAutoEnabled);
     notifyListeners();
   }
 
@@ -81,6 +84,19 @@ class CloudBackupService extends ChangeNotifier {
 
   /// 检查并按需执行周期性冷备份
   Future<void> checkAndRunAutoBackup() async {
+    final token = CloudSyncService.instance.deviceToken;
+    final task = SyncCancellation(
+      settings: {keyAutoEnabled, 'cloud_sync_auto_sync'},
+      stillValid: () => CloudSyncService.instance.deviceToken == token,
+    );
+    try {
+      await task.run(_checkAndRunAutoBackup);
+    } on SyncCancelled {
+      // 未发出的自动备份留待下一次；不把暂停记作上传错误。
+    }
+  }
+
+  Future<void> _checkAndRunAutoBackup() async {
     final autoEnabled = await getAutoEnabled();
     if (!autoEnabled) return;
 
@@ -115,6 +131,7 @@ class CloudBackupService extends ChangeNotifier {
     notifyListeners();
 
     try {
+      await SyncCancellation.checkpoint();
       final db = await UserDBHelper().database;
       // 1. 执行 WAL checkpoint 截断，保证所有写入完全落入主 db 文件
       try {
@@ -131,6 +148,7 @@ class CloudBackupService extends ChangeNotifier {
       }
 
       final rawBytes = await dbFile.readAsBytes();
+      await SyncCancellation.checkpoint();
       final rawSha256 = sha256.convert(rawBytes).toString();
 
       // 3. GZip 压缩
@@ -149,6 +167,7 @@ class CloudBackupService extends ChangeNotifier {
       Object? lastEx;
 
       for (final base in syncService.endpoints) {
+        await SyncCancellation.checkpoint();
         final serverUrl = base.replaceAll(RegExp(r'/+$'), '');
         final uploadUri = Uri.parse('$serverUrl/api/backup/upload');
         final request = http.Request('POST', uploadUri)
@@ -164,13 +183,18 @@ class CloudBackupService extends ChangeNotifier {
 
         final client = http.Client();
         try {
-          final res = await client.send(request).timeout(const Duration(seconds: 60));
+          // deadline 覆盖响应正文，不能只限制收到响应头的时间。
+          final received = await (() async {
+            final res = await client.send(request);
+            final body = await res.stream.bytesToString();
+            return (res, body);
+          })().timeout(const Duration(seconds: 60));
+          final res = received.$1;
+          responseBody = received.$2;
           if (res.statusCode == 200) {
             streamedResponse = res;
-            responseBody = await res.stream.bytesToString();
             break;
           } else {
-            responseBody = await res.stream.bytesToString();
             String errMsg = '上传备份失败 (HTTP ${res.statusCode})';
             try {
               final errJson = jsonDecode(responseBody);
@@ -210,6 +234,8 @@ class CloudBackupService extends ChangeNotifier {
         message: '备份成功 (${snapshot.sizeLabel})',
         snapshot: snapshot,
       );
+    } on SyncCancelled {
+      return const BackupResult(success: false, message: '自动备份已暂停');
     } catch (e) {
       _lastError = e.toString();
       debugPrint('[CloudBackupService] 备份异常: $e');

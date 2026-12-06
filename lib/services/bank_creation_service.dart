@@ -1,3 +1,4 @@
+import 'sync_cancellation.dart';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -194,6 +195,8 @@ class BankCreationService {
         run.successes.add(
           BankCreationSuccess(bankName: name, stage: '课程目录', item: entry.name),
         );
+      } on SyncCancelled {
+        rethrow;
       } on BankTaskCancelled {
         rethrow;
       } catch (error) {
@@ -235,6 +238,7 @@ class BankCreationService {
       }
       for (var i = 0; i < chapters.length; i++) {
         cancellation?.check();
+        await SyncCancellation.checkpoint();
         final chapter = chapters[i];
         onProgress?.call(
           BankProgress(
@@ -277,6 +281,7 @@ class BankCreationService {
               result.message.isEmpty ? '章节抓取失败' : result.message,
             );
           }
+          await SyncCancellation.checkpoint();
           final questions = result.questions!;
           if (chapter.count != null && questions.length != chapter.count) {
             throw StateError(
@@ -338,6 +343,8 @@ class BankCreationService {
               questions: questions.length,
             ),
           );
+        } on SyncCancelled {
+          rethrow;
         } on BankTaskCancelled {
           rethrow;
         } catch (error) {

@@ -1,3 +1,5 @@
+import 'dart:convert';
+import '../services/sync_cancellation.dart';
 import 'review_events.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -13,6 +15,10 @@ class CloudOutbox {
   };
 
   static Future<void> install(DatabaseExecutor db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS CloudPullPage('
+      'owner TEXT PRIMARY KEY, previous INTEGER NOT NULL, payload TEXT NOT NULL, position INTEGER NOT NULL)',
+    );
     await db.execute(
       "CREATE TABLE IF NOT EXISTS CloudSyncContext (id INTEGER PRIMARY KEY, owner TEXT NOT NULL DEFAULT '', stream TEXT NOT NULL, applying INTEGER NOT NULL DEFAULT 0)",
     );
@@ -33,6 +39,9 @@ class CloudOutbox {
     )''');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_cloud_outbox_owner ON CloudOutbox(owner, seq)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_cloud_outbox_entity ON CloudOutbox(kind,entity_id,owner)',
     );
     await db.execute(
       'CREATE TABLE IF NOT EXISTS CloudDeletedActivities(id TEXT PRIMARY KEY)',
@@ -143,9 +152,9 @@ class CloudOutbox {
         END''',
       );
     }
-    final noteCols = (await db.rawQuery("PRAGMA table_info('Notes')"))
-        .map((r) => r['name'] as String)
-        .toSet();
+    final noteCols = (await db.rawQuery(
+      "PRAGMA table_info('Notes')",
+    )).map((r) => r['name'] as String).toSet();
     if (noteCols.isNotEmpty) {
       final noteUpdatedAtExpr = noteCols.contains('updated_at')
           ? 'NEW.updated_at'
@@ -268,11 +277,10 @@ class CloudOutbox {
         WHERE NOT EXISTS (SELECT 1 FROM CloudOutbox o WHERE o.owner=? AND o.kind='note' AND o.entity_id=n.id)''',
         [owner, owner],
       );
-      await tx.insert(
-        'CloudOutboxBackfill',
-        {'owner': owner, 'kind': 'note'},
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
+      await tx.insert('CloudOutboxBackfill', {
+        'owner': owner,
+        'kind': 'note',
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
     }
     if (!doneBackfills.contains('saved_comment')) {
       await tx.rawInsert(
@@ -281,11 +289,10 @@ class CloudOutbox {
         WHERE NOT EXISTS (SELECT 1 FROM CloudOutbox o WHERE o.owner=? AND o.kind='saved_comment' AND o.entity_id=sc.id)''',
         [owner, owner],
       );
-      await tx.insert(
-        'CloudOutboxBackfill',
-        {'owner': owner, 'kind': 'saved_comment'},
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
+      await tx.insert('CloudOutboxBackfill', {
+        'owner': owner,
+        'kind': 'saved_comment',
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
     }
     if (known.isNotEmpty) return;
     final names = fields.keys.join(', ');
@@ -504,13 +511,7 @@ class CloudOutbox {
     };
   }
 
-  /// 页面数据和游标同一事务；崩溃只会重放本页，不会跳过未落库数据。
-  static Future<void> mergePage(
-    Database db,
-    String owner,
-    Map<String, dynamic> data,
-    int previous,
-  ) async {
+  static void _validatePageCursor(Map<String, dynamic> data, int previous) {
     final next = data['next_cursor'];
     final high = data['high_watermark'];
     if (next is! int ||
@@ -521,6 +522,18 @@ class CloudOutbox {
         (data['has_more'] == true && next == previous)) {
       throw const FormatException('云端分页游标无效');
     }
+  }
+
+  /// 页面数据和游标同一事务；崩溃只会重放本页，不会跳过未落库数据。
+  static Future<void> mergePage(
+    Database db,
+    String owner,
+    Map<String, dynamic> data,
+    int previous, {
+    Future<void> Function(Transaction)? afterMerge,
+  }) async {
+    _validatePageCursor(data, previous);
+    final next = data['next_cursor'];
     final tableColsCache = <String, Set<String>>{};
     await db.transaction((tx) async {
       await tx.update('CloudSyncContext', {'applying': 1}, where: 'id=1');
@@ -552,11 +565,9 @@ class CloudOutbox {
       }
       for (final id in (data['pull_deleted_flashcards'] as List? ?? const [])) {
         if (id is! String || id.isEmpty) continue;
-        await tx.insert(
-          'CloudDeletedFlashcards',
-          {'id': id},
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+        await tx.insert('CloudDeletedFlashcards', {
+          'id': id,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
         await tx.delete(
           'CloudOutbox',
           where: "kind='flashcard' AND entity_id=?",
@@ -629,11 +640,9 @@ class CloudOutbox {
       }
       for (final id in (data['pull_deleted_notes'] as List? ?? const [])) {
         if (id is! String || id.isEmpty) continue;
-        await tx.insert(
-          'CloudDeletedNotes',
-          {'id': id},
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+        await tx.insert('CloudDeletedNotes', {
+          'id': id,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
         await tx.delete(
           'CloudOutbox',
           where: "kind='note' AND entity_id=?",
@@ -648,11 +657,11 @@ class CloudOutbox {
         if (noteId == null || noteId.isEmpty || qId == null || qId.isEmpty) {
           continue;
         }
-        await tx.insert(
-          'Question',
-          {'id': qId, 'chapter_id': '', 'chapter_parent_id': ''},
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+        await tx.insert('Question', {
+          'id': qId,
+          'chapter_id': '',
+          'chapter_parent_id': '',
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
         final localRows = await tx.query(
           'Notes',
           columns: ['updated_at', 'sync_status', 'remote_id'],
@@ -666,30 +675,25 @@ class CloudOutbox {
               (localRows.first['updated_at'] as num?)?.toInt() ?? 0;
           if (localUpdated > remoteUpdated) continue;
         }
-        await tx.insert(
-          'Notes',
-          {
-            'id': noteId,
-            'remote_id':
-                note['remote_id'] ??
-                (localRows.isEmpty ? null : localRows.first['remote_id']),
-            'question_id': qId,
-            'content': note['content']?.toString() ?? '',
-            'imgs': note['imgs']?.toString() ?? '[]',
-            'timestamp': (note['timestamp'] as num?)?.toInt() ?? remoteUpdated,
-            'updated_at': remoteUpdated,
-            'sync_status': 0,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        await tx.insert('Notes', {
+          'id': noteId,
+          'remote_id':
+              note['remote_id'] ??
+              (localRows.isEmpty ? null : localRows.first['remote_id']),
+          'question_id': qId,
+          'content': note['content']?.toString() ?? '',
+          'imgs': note['imgs']?.toString() ?? '[]',
+          'timestamp': (note['timestamp'] as num?)?.toInt() ?? remoteUpdated,
+          'updated_at': remoteUpdated,
+          'sync_status': 0,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
-      for (final id in (data['pull_deleted_saved_comments'] as List? ?? const [])) {
+      for (final id
+          in (data['pull_deleted_saved_comments'] as List? ?? const [])) {
         if (id is! String || id.isEmpty) continue;
-        await tx.insert(
-          'CloudDeletedSavedComments',
-          {'id': id},
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+        await tx.insert('CloudDeletedSavedComments', {
+          'id': id,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
         await tx.delete(
           'CloudOutbox',
           where: "kind='saved_comment' AND entity_id=?",
@@ -704,11 +708,11 @@ class CloudOutbox {
         if (scId == null || scId.isEmpty || qId == null || qId.isEmpty) {
           continue;
         }
-        await tx.insert(
-          'Question',
-          {'id': qId, 'chapter_id': '', 'chapter_parent_id': ''},
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+        await tx.insert('Question', {
+          'id': qId,
+          'chapter_id': '',
+          'chapter_parent_id': '',
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
         final localRows = await tx.query(
           'SavedComments',
           columns: ['updated_at'],
@@ -722,38 +726,153 @@ class CloudOutbox {
               (localRows.first['updated_at'] as num?)?.toInt() ?? 0;
           if (localUpdated > remoteUpdated) continue;
         }
-        await tx.insert(
-          'SavedComments',
-          {
-            'id': scId,
-            'comment_id': sc['comment_id']?.toString() ?? '',
-            'question_id': qId,
-            'category': sc['category']?.toString() ?? 'praise',
-            'user_id': sc['user_id']?.toString() ?? '',
-            'nickname': sc['nickname']?.toString() ?? '',
-            'avatar': sc['avatar']?.toString() ?? '',
-            'school': sc['school']?.toString() ?? '',
-            'content': sc['content']?.toString() ?? '',
-            'praise_num': (sc['praise_num'] as num?)?.toInt() ?? 0,
-            'oppose_num': (sc['oppose_num'] as num?)?.toInt() ?? 0,
-            'replies': (sc['replies'] as num?)?.toInt() ?? 0,
-            'floor_num': sc['floor_num']?.toString() ?? '1',
-            'ctime': sc['ctime']?.toString() ?? '',
-            'img_watermark': sc['img_watermark']?.toString() ?? '',
-            'reply_json': sc['reply_json']?.toString() ?? '[]',
-            'timestamp': (sc['timestamp'] as num?)?.toInt() ?? remoteUpdated,
-            'updated_at': remoteUpdated,
-            'sync_status': 0,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        await tx.insert('SavedComments', {
+          'id': scId,
+          'comment_id': sc['comment_id']?.toString() ?? '',
+          'question_id': qId,
+          'category': sc['category']?.toString() ?? 'praise',
+          'user_id': sc['user_id']?.toString() ?? '',
+          'nickname': sc['nickname']?.toString() ?? '',
+          'avatar': sc['avatar']?.toString() ?? '',
+          'school': sc['school']?.toString() ?? '',
+          'content': sc['content']?.toString() ?? '',
+          'praise_num': (sc['praise_num'] as num?)?.toInt() ?? 0,
+          'oppose_num': (sc['oppose_num'] as num?)?.toInt() ?? 0,
+          'replies': (sc['replies'] as num?)?.toInt() ?? 0,
+          'floor_num': sc['floor_num']?.toString() ?? '1',
+          'ctime': sc['ctime']?.toString() ?? '',
+          'img_watermark': sc['img_watermark']?.toString() ?? '',
+          'reply_json': sc['reply_json']?.toString() ?? '[]',
+          'timestamp': (sc['timestamp'] as num?)?.toInt() ?? remoteUpdated,
+          'updated_at': remoteUpdated,
+          'sync_status': 0,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
       await tx.insert('CloudPullCursor', {
         'owner': owner,
         'cursor': next,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       await tx.update('CloudSyncContext', {'applying': 0}, where: 'id=1');
+      await afterMerge?.call(tx);
     });
+  }
+
+  static const _pullFields = [
+    'pull_deleted_activities',
+    'pull_activities',
+    'pull_questions',
+    'pull_deleted_flashcards',
+    'pull_flashcards',
+    'pull_spaced_items',
+    'pull_review_plans',
+    'pull_deleted_notes',
+    'pull_notes',
+    'pull_deleted_saved_comments',
+    'pull_saved_comments',
+  ];
+
+  static Future<Map<String, dynamic>?> pendingPage(
+    Database db,
+    String owner,
+  ) async {
+    final rows = await db.query(
+      'CloudPullPage',
+      where: 'owner=?',
+      whereArgs: [owner],
+    );
+    if (rows.isEmpty) return null;
+    return {
+      ...Map<String, dynamic>.from(
+        jsonDecode(rows.single['payload'] as String) as Map,
+      ),
+      '_previous': rows.single['previous'],
+    };
+  }
+
+  /// 页内位置和每个小事务原子提交，整页完成才推进服务器游标。
+  /// 中断后先恢复这份本地页，避免服务端分页内容变化导致跳过未提交项。
+  static Future<void> mergePageBatched(
+    Database db,
+    String owner,
+    Map<String, dynamic> data,
+    int previous, {
+    void Function()? onChunkCommitted,
+  }) async {
+    _validatePageCursor(data, previous);
+    final entries = [
+      for (final field in _pullFields)
+        for (final value in (data[field] as List? ?? const []))
+          (field: field, value: value),
+    ];
+    final saved = await db.query(
+      'CloudPullPage',
+      where: 'owner=?',
+      whereArgs: [owner],
+    );
+    if (entries.length <= 100 &&
+        saved.isEmpty &&
+        jsonEncode(data).length * 2 <= 128 * 1024) {
+      await SyncCancellation.checkpoint();
+      await mergePage(db, owner, data, previous);
+      onChunkCommitted?.call();
+      return;
+    }
+    if (saved.isEmpty) {
+      await db.insert('CloudPullPage', {
+        'owner': owner,
+        'previous': previous,
+        'payload': jsonEncode(data),
+        'position': 0,
+      });
+    }
+    var position = saved.isEmpty ? 0 : saved.single['position'] as int;
+    while (position < entries.length) {
+      await SyncCancellation.checkpoint();
+      var end = position;
+      var bytes = 0;
+      while (end < entries.length &&
+          end - position < 100 &&
+          bytes < 128 * 1024) {
+        bytes += jsonEncode(entries[end].value).length * 2;
+        end++;
+      }
+      final last = end == entries.length;
+      final chunk = <String, dynamic>{
+        'next_cursor': last ? data['next_cursor'] : previous,
+        'high_watermark': data['high_watermark'],
+        'has_more': last ? data['has_more'] : false,
+        for (final field in _pullFields) field: <dynamic>[],
+      };
+      for (final entry in entries.sublist(position, end)) {
+        (chunk[entry.field] as List).add(entry.value);
+      }
+      final nextPosition = end;
+      await mergePage(
+        db,
+        owner,
+        chunk,
+        previous,
+        afterMerge: (tx) async {
+          if (last) {
+            await tx.delete(
+              'CloudPullPage',
+              where: 'owner=?',
+              whereArgs: [owner],
+            );
+          } else {
+            await tx.update(
+              'CloudPullPage',
+              {'position': nextPosition},
+              where: 'owner=?',
+              whereArgs: [owner],
+            );
+          }
+        },
+      );
+      onChunkCommitted?.call();
+      position = end;
+      await Future<void>.delayed(Duration.zero);
+    }
   }
 
   static Future<void> mergeQuestion(

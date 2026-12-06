@@ -178,7 +178,10 @@ class _AiSearchPageState extends State<AiSearchPage>
     if (!_pendingFocusRequest || !mounted || ai.loading) return;
     _pendingFocusRequest = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !ai.loading && focus.canRequestFocus) {
+      if (mounted &&
+          !ai.loading &&
+          ModalRoute.of(context)?.isCurrent != false &&
+          focus.canRequestFocus) {
         focus.requestFocus();
       }
     });
@@ -447,8 +450,12 @@ class _AiSearchPageState extends State<AiSearchPage>
     );
     if (selected != null && mounted) {
       await ai.select(selected);
+      if (!mounted) return;
       input.clear();
-      if (mounted) setState(() => editing = null);
+      setState(() => editing = null);
+      if (_desktopKeyboard && ai.session?.id == selected.id && ai.error == null) {
+        _requestInputFocus();
+      }
     }
   }
 
