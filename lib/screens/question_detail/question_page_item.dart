@@ -233,6 +233,7 @@ class _QuestionPageItemState extends State<QuestionPageItem> {
         physics: const ClampingScrollPhysics(),
         children: [
           ReadingContent(
+            selectable: true,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
