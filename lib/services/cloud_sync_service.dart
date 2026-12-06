@@ -1,4 +1,3 @@
-import 'sync_cancellation.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -6,12 +5,14 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException;
 
 import '../db/data_transfer.dart';
 import '../db/question_bank_manager.dart';
 import '../db/cloud_outbox.dart';
 import '../db/database_helper.dart';
 import 'cloud_backup_service.dart';
+import 'sync_cancellation.dart';
 import 'sync_debug_log.dart';
 
 /// 云服务健康检查状态
@@ -579,13 +580,25 @@ class CloudSyncService extends ChangeNotifier {
       debugPrint('[cloud-sync] $result');
       unawaited(SyncDebugLog.instance.record('医不帮多端同步 · $result'));
       return result;
-    } catch (e) {
-      _lastError = e.toString();
-      debugPrint('[cloud-sync] 同步异常: $e');
+    } catch (e, stackTrace) {
+      final message = e.toString();
+      _lastError = message;
+      if (e is SyncCancelled) {
+        unawaited(SyncDebugLog.instance.record('医不帮多端同步 · 已暂停'));
+        return SyncResult(success: false, message: message);
+      }
+      debugPrint('[cloud-sync] 同步异常: ${e.runtimeType}');
+      final sqliteCode = e is DatabaseException ? e.getResultCode() : null;
       unawaited(
-        SyncDebugLog.instance.record('医不帮多端同步 · 失败 · ${e.runtimeType}'),
+        SyncDebugLog.instance.recordError(
+          area: '医不帮多端同步',
+          action: '执行多端同步',
+          error: e,
+          stackTrace: stackTrace,
+          sqliteCode: sqliteCode,
+        ),
       );
-      return SyncResult(success: false, message: e.toString());
+      return SyncResult(success: false, message: message);
     } finally {
       _isSyncing = false;
       // 后续页失败时，之前已提交的页仍需刷新；每次同步最多失效一次。

@@ -14,8 +14,7 @@ void main() {
     expect(log.entries(prefs), isEmpty);
     await prefs.setBool(SyncDebugLog.enabledKey, true);
     await Future.wait([
-      for (var i = 0; i <= SyncDebugLog.maxEntries; i++)
-        log.record('检查章节 $i'),
+      for (var i = 0; i <= SyncDebugLog.maxEntries; i++) log.record('检查章节 $i'),
     ]);
     await prefs.reload();
     final retained = log.entries(prefs);
@@ -28,5 +27,29 @@ void main() {
     expect(log.entries(prefs), retained);
     await log.clear();
     expect(log.entries(prefs), isEmpty);
+  });
+
+  test('records safe details without raw exception or stack data', () async {
+    SharedPreferences.setMockInitialValues({SyncDebugLog.enabledKey: true});
+    final prefs = await SharedPreferences.getInstance();
+    final log = SyncDebugLog.instance;
+    await log.recordError(
+      area: 'YKB',
+      action: 'Directory request',
+      error: StateError('arbitrary-secret'),
+      stackTrace: StackTrace.fromString(
+        '#0      get (package:yibubang/services/request.dart:34:2)\n'
+        '#1      token (https://example.com/?access_token=stack-secret)\n'
+        '#2      another-secret (package:yibubang/services/sync.dart:5:6)',
+      ),
+      sqliteCode: 14,
+    );
+    final recorded = log.entries(prefs).single;
+    expect(recorded, contains('ERROR [YKB] Directory request'));
+    expect(recorded, contains('Exception: StateError'));
+    expect(recorded, contains('SQLite 14'));
+    expect(recorded, contains('package:yibubang/services/request.dart:34:2'));
+    expect(recorded, contains('package:yibubang/services/sync.dart:5:6'));
+    expect(recorded, isNot(contains('secret')));
   });
 }
