@@ -152,4 +152,19 @@ void main() {
     ]);
     expect(ShortcutConfig.actionsByPriority.first, ShortcutAction.submitAnswer);
   });
+
+  test('mouse serialization is distinct from the stored keyboard schema', () {
+    const mouse = KeyBinding.mouse(ShortcutMouseButton.forward, alt: true);
+    expect(mouse.toJson(), containsPair('mouseButton', 'forward'));
+    expect(mouse.toJson().containsKey('keyId'), isFalse);
+    expect(KeyBinding.fromJson(mouse.toJson()), mouse);
+    expect(KeyBinding.fromJson({'mouseButton': 'unknown'}), isNull);
+    const keyboard = KeyBinding(LogicalKeyboardKey.keyA, ctrl: true);
+    expect(
+      keyboard.toJson(),
+      containsPair('keyId', LogicalKeyboardKey.keyA.keyId),
+    );
+    expect(keyboard.toJson().containsKey('mouseButton'), isFalse);
+    expect(KeyBinding.fromJson(keyboard.toJson()), keyboard);
+  });
 }

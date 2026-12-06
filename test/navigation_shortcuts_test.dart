@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -251,13 +252,10 @@ void main() {
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pump();
 
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    expect(resumed, 1);
-
-    // 输入框聚焦时不拦截空格
-    focusNode.requestFocus();
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    expect(resumed, 1);
-  });
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      await press(kBackMouseButton);
+      expect(selected, [2]);
+    },
+  );
 }

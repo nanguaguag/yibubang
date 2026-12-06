@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../common/app_strings.dart';
 import '../common/shortcut_config.dart';
+import '../widgets/mouse_shortcut_region.dart';
 import '../widgets/navigation_shortcuts.dart';
 import '../models/chapter.dart';
 import '../models/question.dart';
@@ -361,7 +362,12 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => MouseShortcutRegion(
+    onShortcut: _handleMouseShortcut,
+    child: _buildPage(context),
+  );
+
+  Widget _buildPage(BuildContext context) {
     return PopScope<Object?>(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
@@ -615,14 +621,33 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
       }
     }
 
-    for (final ShortcutAction action in ShortcutConfig.actionsByPriority) {
+    return _runBoundShortcut(
+          (action) =>
+              ShortcutConfig.bindingsFor(action)
+                  .any((binding) => binding.matches(event.logicalKey)),
+          isRepeat: isRepeat,
+        )
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
+  }
+
+  bool _handleMouseShortcut(KeyBinding binding) {
+    if (_route?.isCurrent == false || isShortcutTextInputFocused())
+      return false;
+    return _runBoundShortcut(
+      (action) => ShortcutConfig.matchesMouse(action, binding),
+    );
+  }
+
+  bool _runBoundShortcut(
+    bool Function(ShortcutAction) matches, {
+    bool isRepeat = false,
+  }) {
+    for (final action in ShortcutConfig.actionsByPriority) {
       if (isRepeat && !action.allowsRepeat) continue;
-      for (final KeyBinding binding in ShortcutConfig.bindingsFor(action)) {
-        if (!binding.matches(event.logicalKey)) continue;
-        if (_runShortcutAction(action)) return KeyEventResult.handled;
-      }
+      if (matches(action) && _runShortcutAction(action)) return true;
     }
-    return KeyEventResult.ignored;
+    return false;
   }
 
   /// 将按下的键解析为当前题目的选项序号（0 起），未命中返回 null。

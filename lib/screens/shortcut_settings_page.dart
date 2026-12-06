@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -5,6 +6,7 @@ import '../common/shortcut_config.dart';
 import '../widgets/common/info_card.dart';
 import '../widgets/common/styled_tile.dart';
 import '../widgets/info_hint_banner.dart';
+import '../widgets/mouse_shortcut_region.dart';
 
 /// 应用与刷题快捷键设置页
 ///
@@ -120,8 +122,10 @@ class _ShortcutSettingsPageState extends State<ShortcutSettingsPage> {
   /// 绑定的键被选项选择占用时的提醒。
   String _optionKeyWarning(KeyBinding binding) {
     if (binding.ctrl || binding.alt || binding.meta) return '';
-    final bool isNumber = ShortcutConfig.numberOptionIndex(binding.key) != null;
-    final bool isLetter = ShortcutConfig.letterOptionKey(binding.key) != null;
+    final key = binding.key;
+    if (key == null) return '';
+    final bool isNumber = ShortcutConfig.numberOptionIndex(key) != null;
+    final bool isLetter = ShortcutConfig.letterOptionKey(key) != null;
     final bool numberActive = _optionKeyMode != OptionKeyMode.letter;
     final bool letterActive = _optionKeyMode != OptionKeyMode.number;
     if ((isNumber && numberActive) || (isLetter && letterActive)) {
@@ -539,6 +543,21 @@ class _ShortcutCaptureDialogState extends State<_ShortcutCaptureDialog> {
               .map((KeyBinding binding) => binding.label)
               .join(' / ');
 
+    return MouseShortcutRegion(
+      onShortcut: (binding) {
+        if (ModalRoute.of(context)?.isCurrent != true) return false;
+        Navigator.of(context).pop(binding);
+        return true;
+      },
+      child: _buildDialog(theme, colorScheme, currentBindings),
+    );
+  }
+
+  Widget _buildDialog(
+    ThemeData theme,
+    ColorScheme colorScheme,
+    String currentBindings,
+  ) {
     return AlertDialog(
       title: Text('设置「${widget.action.label}」快捷键'),
       content: Focus(
@@ -565,7 +584,7 @@ class _ShortcutCaptureDialogState extends State<_ShortcutCaptureDialog> {
               child: Column(
                 children: [
                   Text(
-                    '请按下要绑定的按键…',
+                    kIsWeb ? '请按下要绑定的按键…' : '请按下键盘按键，或在此按下鼠标侧键…',
                     style: theme.textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
