@@ -1,6 +1,30 @@
 # 跨会话交接
 
-## 最新交接：2026-12-05 Discussion #36 同步与暂存一致性修复
+## 最新交接：2026-12-06 修复 Windows CI 旧库备份竞态并合并 PR #51–#53
+
+- **完成项**：
+  1. 单独提交并推送 `305e152` 修复 `QuestionBankRepository._backupLegacyFiles()` 并发备份导致 Windows CI `bank_install_recovery_test.dart` 失败（`PathExistsException`, errno 183）。
+  2. 按 `#51 → #52 → #53` 无冲突顺序合并至 `origin/main`（`d07c902`、`199bf1b`、`6d3d614`）。
+  3. 捕获并修复 PR #53 `QuestionWheelPager` 的 `late final _blend` 在 `dispose()` 延迟初始化触发的 23 项测试崩溃（`a28e45f`），已推送至 `origin/main` 并快进本地 `main`。
+- **验证**：`dart analyze lib/ test/` 0 issues；全量 `flutter test --no-pub -j 4` **518 PASS / 4 skip / 0 failed**。
+- **未完成项 / 下一次第一步**：
+  - 关注 `a28e45f` 推送后 GitHub Actions 四平台 CI（特别是 Windows CI）构建与测试结果；
+  - 工作区保留用户原有的 `macos/` 修改及同步更新的 `DEVELOPMENT_STATUS.md` / `SESSION_HANDOFF.md`（未自动提交）。
+
+## 前次交接：2026-12-06 合并 PR #42–#50、修复 Windows CI 及 PR #46 防阻塞适配
+
+- **完成项**：
+  1. 审核并合并 PR #42–#50 全部 9 个 PR 至 `origin/main`，修复 PR #45 + #47 在 Windows CI 上的交互失败（`bd8e64e`）。
+  2. 合并 PR #44（`56ce122`）、PR #48（`6deb20e`）与 PR #46（`1e80ea3`）至 `origin/main` 并快进本地 `main`（完整保留工作区原有的 3 处 `macos/` Xcode 本地配置修改）。
+  3. 针对 PR #46 与 Discussion #36（`ad7ff4a`）的融合完成防阻塞/一致性加固：`_fetchManifest` 增加 `SyncCancellation.checkpoint()`、循环让出事件循环、仅按周期/预算/非取消异常写游标并把大列表 JSON 编码移入 `Isolate.run`，保留暂存章节在 `batch.isEmpty` 时的安装提交路径，增加损坏 `manifest_partial_json` 回退。
+- **验证**：
+  - `dart analyze lib/ test/`：0 issues；
+  - `flutter test --no-pub -j 4`：503 PASS / 4 skip（0 failed），含 `test/bank_sync_recovery_test.dart` 新增的目录中断续扫与取消中止测试。
+- **未完成项 / 下一次第一步**：
+  - 关注 `1e80ea3` 推送后的 GitHub Actions 四平台 CI 状态；
+  - 工作区保留用户原有的 `macos/` 修改及本次同步更新的 `DEVELOPMENT_STATUS.md` / `SESSION_HANDOFF.md`（未自动提交）。
+
+## 前次交接：2026-12-05 Discussion #36 同步与暂存一致性修复
 
 - **授权与 Git 现场**：用户明确授权五项修复；起点 `main@11cf2f7522f7c23c0dc6d7b0e4ac559654101912`，起始工作区干净。用户随后明确授权先用中文 commit 保存已验证修复，并把剩余问题、指标缺口与未做的重构写入文档；本次提交包含代码、回归测试与这些交接文档，不 push/release，未修改依赖或正式 Android 应用数据。
 - **完成项**：

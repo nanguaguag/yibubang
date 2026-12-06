@@ -1,5 +1,26 @@
 # 当前开发状态
 
+## 2026-12-06 修复 Windows CI 旧库备份竞态并合并 PR #51–#53（完成）
+
+- **Windows CI 修复（`305e152`）**：修复 `QuestionBankRepository._backupLegacyFiles()`（`lib/repositories/question_bank_repository.dart`）在 `initializeActiveBank()` 与 `initialize()` 并发启动时竞态拷贝 `user_data.sqlite` 导致的 Windows `PathExistsException (errno = 183)`，引入单飞 `_legacyBackupFuture` 与临时文件原子重命名。
+- **合并 PR #51–#53**：
+  - **PR #51（`d07c902`）**：桌面端题干/选项区支持左键拖选复制（`SelectionArea` + `MyCustomScrollBehavior` 移出鼠标左键拖动），评论卡片改为右键/触控/键盘激活菜单。
+  - **PR #52（`199bf1b`）**：新增 `ShortcutMouseButton` 与 `MouseShortcutRegion`，支持鼠标前进/后退侧键绑定导航、刷题翻题、每日复习及全局快捷键。
+  - **PR #53（`6d3d614`）**：Windows 新增「侧轮换题」（一格一题 / 平滑滚动）及 `wheelPixelsPerNotch` 通道，并统一 `QuestionDetailController` / 跨章切换动画使用 `AppAnimation.duration`。
+- **额外缺陷修复（`a28e45f`）**：修复 PR #53 `QuestionWheelPager` 中 `late final AnimationController _blend` 在未滚动卸载时于 `dispose()` 首次延迟初始化触发 `Looking up a deactivated widget's ancestor is unsafe` 导致 23 项测试失败的缺陷，改为按需可空 `_blend`。
+- **验证记录**：`dart analyze lib/ test/` 0 issues；全量 `flutter test --no-pub -j 4` **518 PASS / 4 skip / 0 failed**。
+
+## 2026-12-06 合并 PR #42–#50 及 PR #46 目录续扫与 Discussion #36 融合适配（完成）
+
+- **远端与本地合并记录**：
+  - 已依次合并 PR #42（`cb5bc5e`）、#43（`6e23be1`）、#45（`6a83e6d`）、#47（`ac7e878`）、#49（`5f73e2b`）、#50（`b89e7ae`），并提交 `bd8e64e` 修复 Windows CI 上 `android_update_fixture_test.dart` 误入 `WindowsUpdateInstaller` 分支的失败；
+  - 在用户提交 Discussion #36（`ad7ff4a`）后，完成 PR #44（`56ce122`，失败阶段脱敏诊断）、PR #48（`6deb20e`，跨设备题库路径重解析与流式 ZIP 解压）及 PR #46（`1e80ea3`，目录中断续扫、`UserDBHelper` v26 升级）的合并与推送，并快进本地 `main` 至 `1e80ea3`。
+- **PR #46 防阻塞与一致性适配 (`lib/services/ykb_bank_smart_sync_service.dart`, `lib/main.dart`, `test/bank_sync_recovery_test.dart`)**：
+  - **保留 Discussion #36 取消边界**：在 `_fetchManifest` 每轮入口、网络读取后与预算出口插入 `SyncCancellation.checkpoint()`，并保留 `main.dart` 的 `SyncCancellation` 调度与生命周期取消逻辑，同时在 `directoryPending` 时按 4 分钟续传；
+  - **消除主线程 O(N²) 阻塞**：`_fetchManifest` 不再每步重编码全量章节并写入 `userDb`，改为在循环间让出事件循环、仅每 8 个条目/预算暂停/非取消异常时保存 `manifest_cursor`，并在 `leaves > 100` 时通过 `Isolate.run` 序列化；
+  - **兼容暂存安装协议与损坏回退**：目录完成时立即清空游标并保存完整 `pending_json`，同时保留暂存章节在 `batch.isEmpty` 时的安装路径（未恢复旧版早退逻辑）；新增 `_decodePartialLeaves` 在 `manifest_partial_json` 损坏时安全回退从头扫描；`staging.legacy` 清理同步重置目录游标。
+- **验证记录**：`dart analyze lib/ test/` 0 issues；全量 `flutter test --no-pub -j 4` **503 PASS / 4 skip**（含新增 `test/bank_sync_recovery_test.dart` 目录中断续扫、损坏回退与 `SyncCancellation` 立即中止回归）。
+
 ## 2026-12-05 Discussion #36：同步取消、独立校验及暂存一致性（实现完成，合成数据真机通过；故障用户数据待验收）
 
 - **授权范围**：本轮落地取消机制、独立校验、同步小事务、累计章节增量更新与暂存恢复协议；用户现已明确授权先用中文 commit 保存本轮修复，未授权 push、升级版本或发布。
