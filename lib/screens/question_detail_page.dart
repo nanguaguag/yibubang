@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../common/animation.dart';
 import '../common/app_strings.dart';
 import '../common/shortcut_config.dart';
 import '../widgets/mouse_shortcut_region.dart';
@@ -17,6 +18,7 @@ import 'question_detail/chapter_cross_indicator.dart';
 import 'question_detail/question_detail_controller.dart';
 import 'question_detail/question_page_item.dart';
 import 'question_detail/question_test_bar.dart';
+import 'question_detail/question_wheel_pager.dart';
 
 /// 支持鼠标与触控板拖动、统一使用 Bouncing 弹性回弹的自定义滚动行为
 class MyCustomScrollBehavior extends MaterialScrollBehavior {
@@ -446,7 +448,10 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
                             child: NotificationListener<ScrollNotification>(
                               onNotification: _handleScrollNotification,
                               child: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 320),
+                                duration:
+                                    MediaQuery.disableAnimationsOf(context)
+                                    ? Duration.zero
+                                    : AppAnimation.duration,
                                 switchInCurve: Curves.easeOutCubic,
                                 switchOutCurve: Curves.easeInCubic,
                                 transitionBuilder: (child, animation) {
@@ -461,7 +466,7 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
                                 },
                                 child: KeyedSubtree(
                                   key: _chapterKey,
-                                  child: PageView.builder(
+                                  child: QuestionWheelPager(
                                     controller: _controller.pageController,
                                     onPageChanged: _controller.onPageChanged,
                                     itemCount: _questions.length,

@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../common/app_strings.dart';
 import '../common/platform_adaptive.dart';
 import '../common/github_proxy.dart';
+import '../common/question_wheel_settings.dart';
 import '../common/shortcut_config.dart';
 import '../db/data_transfer.dart';
 import '../db/record_sync_service.dart';
@@ -736,6 +737,33 @@ class _SettingsPageState extends State<SettingsPage> {
                   builder: (_) => const FontSettingsPage(),
                 ),
               ),
+              if (QuestionWheelSettings.isSupported)
+                ValueListenableBuilder<QuestionWheelMode>(
+                  valueListenable: QuestionWheelSettings.instance,
+                  builder: (context, wheelMode, _) => IconTile(
+                    icon: Icons.mouse_outlined,
+                    label: '侧轮换题',
+                    trailing: DropdownButton<QuestionWheelMode>(
+                      value: wheelMode,
+                      underline: const SizedBox.shrink(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          QuestionWheelSettings.instance.setMode(value);
+                        }
+                      },
+                      items: const [
+                        DropdownMenuItem(
+                          value: QuestionWheelMode.perQuestion,
+                          child: Text('一格一题'),
+                        ),
+                        DropdownMenuItem(
+                          value: QuestionWheelMode.smooth,
+                          child: Text('平滑滚动'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               IconTile(
                 icon: Icons.keyboard_outlined,
                 label: '快捷键',

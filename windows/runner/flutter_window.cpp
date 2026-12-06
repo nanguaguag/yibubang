@@ -35,6 +35,14 @@ bool FlutterWindow::OnCreate() {
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
         if (call.method_name() == "toggleFullscreen") {
           result->Success(flutter::EncodableValue(ToggleFullscreen()));
+        } else if (call.method_name() == "wheelPixelsPerNotch") {
+          UINT lines = 3;
+          SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+          // Match Flutter Windows' line-to-pixel scaling for wheel events.
+          const auto pixels = lines == WHEEL_PAGESCROLL
+              ? 100
+              : static_cast<int>(static_cast<float>(lines) * 100.0 / 3.0);
+          result->Success(flutter::EncodableValue(pixels));
         } else {
           result->NotImplemented();
         }
