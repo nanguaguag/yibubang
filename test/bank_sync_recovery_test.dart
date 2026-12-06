@@ -14,6 +14,7 @@ import 'package:yibubang/models/question_bank.dart';
 import 'package:yibubang/services/bank_sync_staging.dart';
 import 'package:yibubang/repositories/question_bank_repository.dart';
 import 'package:yibubang/services/bank_creation_service.dart';
+import 'package:yibubang/services/sync_cancellation.dart';
 import 'package:yibubang/services/ykb_bank_smart_sync_service.dart';
 import 'package:yibubang/services/ykb_bank_sync_service.dart';
 
@@ -318,4 +319,187 @@ void main() {
       }
     }, timeout: const Timeout(Duration(minutes: 2)));
   }
+
+  test('目录中断后可续扫并在取消时立即中止而不卡死', () async {
+    final dir = await Directory.systemTemp.createTemp('ykb46-manifest-');
+    final previous = await getDatabasesPath();
+    await databaseFactory.setDatabasesPath(p.join(dir.path, 'db'));
+    SharedPreferences.setMockInitialValues({
+      'loggedin': true,
+      'token': 'fixture',
+      'sync_bank_smart_enabled': true,
+    });
+    final repository = QuestionBankRepository();
+    final chapters = [
+      for (final id in ['c1', 'c2'])
+        {
+          'chapter_id': id,
+          'title': id,
+          'count': 1,
+          'updated_at': '2099-01-01T00:00:00Z',
+        },
+    ];
+    final file =
+        await BankCreationService(
+          request: (_, __) async => {
+            'code': 200,
+            'data': [
+              {'chapter_id': 's', 'title': 'subject', 'children': chapters},
+            ],
+          },
+          fetchChapter: (_, id) async => YkbChapterFetchResult(
+            code: '200',
+            message: '',
+            questions: [
+              {'id': id, 'title': 'old'},
+            ],
+          ),
+        ).build(
+          root: BankIdentityNode({
+            'identity_id': '38',
+            'title': 'medicine',
+          }, []),
+          bankId: 'fixture',
+          name: 'medicine',
+          version: '1.0.0',
+          directory: dir,
+        );
+    final writer = await openDatabase(file.path);
+    await writer.update('BankMeta', {'source': 'fixture-built-in'});
+    await writer.close();
+    final bank = await repository.importFile(file.path);
+    final user = await UserDBHelper().database;
+
+    var failSecondEntry = true;
+    var cancelOnSecondEntry = false;
+    final requestedEntries = <String>[];
+    Future<YkbBankSmartSyncResult> run({bool manual = false}) =>
+        http.runWithClient(
+          () => YkbBankSmartSyncService.instance.run(bank: bank, manual: manual),
+          () => MockClient((req) async {
+            final path = req.url.path;
+            if (path.endsWith('/subjectV2')) {
+              return http.Response(
+                jsonEncode({
+                  'code': 200,
+                  'data': [
+                    {
+                      'identity_id': '38',
+                      'children': [
+                        {'identity_id': '381'},
+                        {'identity_id': '382'},
+                      ],
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            if (path.endsWith('/chapter')) {
+              final id = req.bodyFields['identity_id']!;
+              requestedEntries.add(id);
+              if (id == '382' && failSecondEntry) {
+                return http.Response(
+                  jsonEncode({'code': 500, 'msg': 'temp failure'}),
+                  200,
+                );
+              }
+              if (id == '382' && cancelOnSecondEntry) {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setBool(YkbBankSmartSyncService.keyEnabled, false);
+                SyncCancellation.settingDisabled(
+                  YkbBankSmartSyncService.keyEnabled,
+                );
+              }
+              final chapter = id == '381' ? chapters[0] : chapters[1];
+              return http.Response(
+                jsonEncode({
+                  'code': 200,
+                  'data': [
+                    {
+                      'chapter_id': 's',
+                      'title': 'subject',
+                      'children': [chapter],
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            final qid = req.bodyFields['primary_id']!;
+            return http.Response(
+              jsonEncode({
+                'code': 200,
+                'data': [
+                  {'id': qid, 'title': 'new'},
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+
+    try {
+      // 1) 第一个身份拉取成功后第二个失败：保存游标和部分目录。
+      final first = await run(manual: true);
+      expect(first.isSuccess, isFalse);
+      expect(requestedEntries, ['381', '382']);
+      final midState = (await user.query(
+        'YkbBankSyncState',
+        where: 'bank_id=?',
+        whereArgs: ['fixture'],
+      )).single;
+      expect(midState['manifest_cursor'], 1);
+      expect(midState['manifest_partial_json'], isNotNull);
+
+      // 2) 损坏的 partial JSON 会自动回退为从头扫描，并在取消时立即中止。
+      await user.update(
+        'YkbBankSyncState',
+        {'manifest_partial_json': '{corrupt', 'next_retry_at': 0},
+        where: 'bank_id=?',
+        whereArgs: ['fixture'],
+      );
+      requestedEntries.clear();
+      cancelOnSecondEntry = true;
+      failSecondEntry = false;
+      final cancelled = await run(manual: false);
+      expect(cancelled.permanentStop, isTrue);
+      expect(requestedEntries, ['381', '382']);
+
+      // 3) 恢复开关并重造一次部分游标：续扫不再重请求 381，完成后清空游标并安装全部两章。
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(YkbBankSmartSyncService.keyEnabled, true);
+      SyncCancellation.settingEnabled(YkbBankSmartSyncService.keyEnabled);
+      cancelOnSecondEntry = false;
+      failSecondEntry = true;
+      requestedEntries.clear();
+      await run(manual: true);
+      expect(requestedEntries, ['381', '382']);
+
+      failSecondEntry = false;
+      requestedEntries.clear();
+      final resumed = await run(manual: true);
+      expect(resumed.isSuccess, isTrue, reason: resumed.error);
+      expect(resumed.installed, isTrue);
+      expect(requestedEntries, ['382']);
+      final doneState = (await user.query(
+        'YkbBankSyncState',
+        where: 'bank_id=?',
+        whereArgs: ['fixture'],
+      )).single;
+      expect(doneState['manifest_cursor'], 0);
+      expect(doneState['manifest_partial_json'], isNull);
+      expect(doneState['manifest_cursor_identity'], isNull);
+
+      final db = await QuestionBankDatabaseManager().openBank('fixture');
+      final rows = await db.query('Question', columns: ['id', 'title']);
+      expect(rows.map((r) => r['title']).toSet(), {'new'});
+    } finally {
+      await DatabaseHelper().close();
+      await QuestionBankDatabaseManager().closeAll();
+      await UserDBHelper().close();
+      await databaseFactory.setDatabasesPath(previous);
+      await dir.delete(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

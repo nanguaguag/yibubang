@@ -247,7 +247,8 @@ Future<void> _runSilentBankSmartSync() async {
       const Duration(minutes: 4).inMilliseconds,
     );
     nextDelay = Duration(milliseconds: ms);
-  } else if (result.isSuccess && result.remainingChapters > 0) {
+  } else if (result.isSuccess &&
+      (result.directoryPending || result.remainingChapters > 0)) {
     nextDelay = const Duration(minutes: 4);
   }
   if (nextDelay != null) {

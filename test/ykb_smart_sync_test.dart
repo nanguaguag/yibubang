@@ -162,6 +162,36 @@ void main() {
     expect(service.pendingForTesting('{broken'), isEmpty);
     expect(service.pendingForTesting('{}'), isEmpty);
   });
+  test(
+    'fresh pending queue is resumed until its TTL expires',
+    () {
+      final raw = jsonEncode([
+        {'id': 'queued', 'identityId': 'i1', 'title': 'Pending', 'count': 2},
+      ]);
+      const fetchedAt = 1000000;
+      expect(
+        service
+            .pendingForRunTesting(raw, fetchedAt, fetchedAt + 1000)
+            .map((chapter) => chapter['id']),
+        ['queued'],
+      );
+      expect(
+        service.pendingForRunTesting(
+          raw,
+          fetchedAt,
+          fetchedAt + const Duration(days: 1).inMilliseconds,
+        ),
+        isEmpty,
+      );
+    },
+  );
+  test('an unfinished directory scan is not classified as a sync failure', () {
+    const result = YkbBankSmartSyncResult(directoryPending: true);
+    expect(result.isSuccess, isTrue);
+    expect(result.installed, isFalse);
+    expect(result.summary, contains('下次同步会继续检查'));
+  });
+
   for (final version in [9, 10]) {
     test(
       'v$version upgrades queues before v11 without losing user records',
@@ -209,6 +239,36 @@ void main() {
     expect(wal, isNotEmpty);
     final fk = await db.rawQuery('PRAGMA foreign_keys = ON');
     expect(fk, isEmpty);
+  });
+
+  test('v25 upgrade adds resumable manifest cursor fields', () async {
+    await db.execute('''
+      CREATE TABLE YkbBankSyncState (
+        bank_id TEXT PRIMARY KEY,
+        manifest_hash TEXT NOT NULL DEFAULT '',
+        manifest_fetched_at INTEGER NOT NULL DEFAULT 0,
+        manifest_json TEXT,
+        pending_json TEXT,
+        last_sync_at INTEGER NOT NULL DEFAULT 0,
+        last_success_at INTEGER NOT NULL DEFAULT 0,
+        next_retry_at INTEGER NOT NULL DEFAULT 0,
+        failure_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        last_bank_hash TEXT NOT NULL DEFAULT '',
+        installed_at INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.insert('YkbBankSyncState', {'bank_id': 'bank'});
+
+    await UserDBHelper().upgradeForTesting(db, 25, newVersion: 26);
+
+    final columns = (await db.rawQuery(
+      'PRAGMA table_info(YkbBankSyncState)',
+    )).map((row) => row['name']);
+    expect(columns, contains('manifest_cursor'));
+    expect(columns, contains('manifest_partial_json'));
+    expect(columns, contains('manifest_cursor_identity'));
+    expect((await db.query('YkbBankSyncState')).single['bank_id'], 'bank');
   });
 
   test('v11 installs bank history without changing shared user records', () async {

@@ -165,7 +165,6 @@ class CourseSyncActions extends ChangeNotifier {
           final result = await YkbBankSmartSyncService.instance.run(
             bank: bank,
             manual: true,
-            forceManifest: true,
             maxChapters: 16,
             onProgress: (value) => progress.value = value,
           );
