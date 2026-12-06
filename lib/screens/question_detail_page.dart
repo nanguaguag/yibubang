@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../common/animation.dart';
 import '../common/app_strings.dart';
 import '../common/shortcut_config.dart';
 import '../widgets/navigation_shortcuts.dart';
@@ -441,7 +442,10 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
                             child: NotificationListener<ScrollNotification>(
                               onNotification: _handleScrollNotification,
                               child: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 320),
+                                duration:
+                                    MediaQuery.disableAnimationsOf(context)
+                                    ? Duration.zero
+                                    : AppAnimation.duration,
                                 switchInCurve: Curves.easeOutCubic,
                                 switchOutCurve: Curves.easeInCubic,
                                 transitionBuilder: (child, animation) {

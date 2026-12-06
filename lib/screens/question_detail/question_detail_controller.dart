@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../common/animation.dart';
 import '../../common/shortcut_config.dart';
 import '../../models/chapter.dart';
 import '../../db/database_helper.dart';
@@ -426,18 +427,29 @@ class QuestionDetailController extends ChangeNotifier
     debugPrint('保存上次做题记录: $_currentPage');
   }
 
-  void nextPage() {
-    pageController.nextPage(
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeInOut,
-    );
-  }
+  void nextPage() => _moveByPage(1);
 
-  void previousPage() {
-    pageController.previousPage(
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeInOut,
-    );
+  void previousPage() => _moveByPage(-1);
+
+  void _moveByPage(int direction) {
+    if (!pageController.hasClients || questions.isEmpty) return;
+    final target = (_currentPage + direction).clamp(0, questions.length - 1);
+    if (target == _currentPage) return;
+    final duration = AppAnimation.duration;
+    if (duration <= Duration.zero ||
+        WidgetsBinding
+            .instance
+            .platformDispatcher
+            .accessibilityFeatures
+            .disableAnimations) {
+      pageController.jumpToPage(target);
+    } else {
+      pageController.animateToPage(
+        target,
+        duration: duration,
+        curve: AppAnimation.curve,
+      );
+    }
   }
 
   void onPageChanged(int page) {

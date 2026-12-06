@@ -1,12 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-/// Keeps Windows horizontal mouse-wheel ticks in one frame-paced drag so
-/// PageView snaps once, after the wheel stops. Trackpad and touch keep their
-/// original Flutter gesture path.
+import '../../common/animation.dart';
+import '../../common/question_wheel_settings.dart';
+
+/// Windows mouse-wheel paging is separate from direct touch/trackpad gestures.
 class QuestionWheelPager extends StatefulWidget {
   const QuestionWheelPager({
     super.key,
@@ -39,56 +40,167 @@ class _QuestionWheelPagerState extends State<QuestionWheelPager>
   Timer? _idle;
   double _distance = 0;
   double _delivered = 0;
+  double _notches = 0;
+  int? _pendingPage;
+  Curve _blendCurve = Curves.easeOut;
+
+  Duration get _motionDuration => MediaQuery.disableAnimationsOf(context)
+      ? Duration.zero
+      : AppAnimation.duration;
 
   void _onSignal(PointerSignalEvent event) {
     if (event is! PointerScrollEvent ||
         event.kind != PointerDeviceKind.mouse ||
-        event.scrollDelta.dy != 0 ||
-        event.scrollDelta.dx == 0 ||
-        !event.scrollDelta.dx.isFinite ||
         widget.controller.positions.length != 1 ||
-        MediaQuery.disableAnimationsOf(context)) {
+        widget.itemCount < 2) {
       return;
     }
 
     final position = widget.controller.position;
-    if (!position.hasContentDimensions ||
+    if (position is! ScrollPositionWithSingleContext ||
+        !position.hasContentDimensions ||
+        widget.controller.page == null ||
         !position.physics.shouldAcceptUserOffset(position)) {
       return;
     }
-    final dx = event.scrollDelta.dx;
+    final dx = _horizontalDelta(event);
+    if (dx == 0 || !dx.isFinite) return;
+
+    // Inside PageView so this listener wins before stock pixel scrolling.
+    // A genuinely nested scrollable still gets first refusal.
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      if (!mounted) return;
+      final duration = _motionDuration;
+      if (QuestionWheelSettings.instance.value == QuestionWheelMode.smooth &&
+          duration > Duration.zero) {
+        _notches = 0;
+        if (_pendingPage != null) position.goIdle();
+        _scrollSmoothly(event, position, dx, duration);
+      } else {
+        if (_pendingPage == null && _drag != null) position.goIdle();
+        final sign = axisDirectionIsReversed(position.axisDirection) ? -1 : 1;
+        _step(event, position, dx * sign, duration);
+      }
+      event.respond(allowPlatformDefault: false);
+    });
+  }
+
+  double _horizontalDelta(PointerScrollEvent event) {
+    final delta = event.scrollDelta;
+    if (delta.dy == 0) return delta.dx;
+    if (delta.dx != 0) return 0;
+    final modifiers = ScrollConfiguration.of(context).pointerAxisModifiers;
+    return HardwareKeyboard.instance.logicalKeysPressed.any(modifiers.contains)
+        ? delta.dy
+        : 0;
+  }
+
+  void _step(
+    PointerScrollEvent event,
+    ScrollPositionWithSingleContext position,
+    double offset,
+    Duration duration,
+  ) {
+    final pixelsPerNotch = QuestionWheelSettings.instance.logicalPixelsPerNotch(
+      View.of(context).devicePixelRatio,
+    );
+    final current = _pendingPage ?? widget.controller.page!.round();
+    if ((offset < 0 && current == 0) ||
+        (offset > 0 && current == widget.itemCount - 1)) {
+      _notches = 0;
+      return;
+    }
+    if (_notches.sign != offset.sign) _notches = 0;
+    _notches += offset / pixelsPerNotch;
+    // Small high-resolution events add up to a notch; a driver can also
+    // deliver multiple notches in one event. Tolerate pixel rounding on DPI scaling.
+    final steps = (_notches.abs() + 0.000001).floor() * _notches.sign.toInt();
+    if (steps == 0) return;
+    _notches -= steps;
+    final target = (current + steps).clamp(0, widget.itemCount - 1);
+    if (target != current) {
+      _goTo(position, target, duration, origin: event.position);
+    }
+  }
+
+  void _scrollSmoothly(
+    PointerScrollEvent event,
+    ScrollPositionWithSingleContext position,
+    double dx,
+    Duration duration,
+  ) {
     final offset = axisDirectionIsReversed(position.axisDirection) ? -dx : dx;
     if (_drag == null &&
         ((offset < 0 && position.pixels <= position.minScrollExtent) ||
             (offset > 0 && position.pixels >= position.maxScrollExtent))) {
       return;
     }
+    _beginDrag(position, event.position);
+    _animateDistance(
+      _distance - _delivered + dx,
+      duration < _blendDuration ? duration : _blendDuration,
+      Curves.easeOut,
+    );
+    _idle?.cancel();
+    _idle = Timer(_wheelIdle, _finish);
+  }
 
-    // This listener lives inside the PageView, so it can win before the pager's
-    // stock wheel resolver. Any deeper scrollable still gets first refusal.
-    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
-      if (!mounted) return;
-      _drag ??= position.drag(
-        DragStartDetails(
-          globalPosition: event.position,
-          // The synthetic drag must keep hit-testing its child for the next
-          // wheel tick. Flutter does that for its trackpad-style drag activity.
-          kind: PointerDeviceKind.trackpad,
-        ),
-        _clear,
-      );
-      _position = position;
-      _distance = _distance - _delivered + dx;
-      _delivered = 0;
-      _blend.forward(from: 0);
-      _idle?.cancel();
-      _idle = Timer(_wheelIdle, _finish);
-      event.respond(allowPlatformDefault: false);
-    });
+  void _beginDrag(ScrollPositionWithSingleContext position, Offset origin) {
+    _drag ??= position.drag(
+      DragStartDetails(
+        globalPosition: origin,
+        // Flutter animateTo suppresses hit testing while moving. A
+        // trackpad-style activity keeps receiving fast consecutive ticks.
+        kind: PointerDeviceKind.trackpad,
+      ),
+      _clear,
+    );
+    _position = position;
+  }
+
+  void _goTo(
+    ScrollPositionWithSingleContext position,
+    int target,
+    Duration duration, {
+    Offset origin = Offset.zero,
+  }) {
+    if (duration <= Duration.zero) {
+      widget.controller.jumpToPage(target);
+      return;
+    }
+    final remainingPages = target - widget.controller.page!;
+    if (remainingPages.abs() < 0.000001) {
+      widget.controller.jumpToPage(target);
+      return;
+    }
+    _beginDrag(position, origin);
+    _pendingPage = target;
+    final sign = axisDirectionIsReversed(position.axisDirection) ? -1 : 1;
+    _animateDistance(
+      remainingPages *
+          position.viewportDimension *
+          widget.controller.viewportFraction *
+          sign,
+      duration,
+      AppAnimation.curve,
+    );
+  }
+
+  void _animateDistance(double distance, Duration duration, Curve curve) {
+    _distance = distance;
+    _delivered = 0;
+    _blendCurve = curve;
+    _blend.duration = duration;
+    _blend.forward(from: 0);
   }
 
   void _onFrame() {
-    _deliver(_distance * Curves.easeOut.transform(_blend.value));
+    _deliver(_distance * _blendCurve.transform(_blend.value));
+    final target = _pendingPage;
+    if (target != null && _blend.value == 1) {
+      // End at the exact page without initiating a second ballistic animation.
+      widget.controller.jumpToPage(target);
+    }
   }
 
   void _deliver(double total) {
@@ -117,15 +229,29 @@ class _QuestionWheelPagerState extends State<QuestionWheelPager>
   }
 
   void _finish() {
+    final position = _position;
+    if (position is! ScrollPositionWithSingleContext ||
+        !widget.controller.hasClients) {
+      _drag?.cancel();
+      return;
+    }
     _deliver(_distance);
-    _drag?.end(DragEndDetails(primaryVelocity: 0));
+    final target = widget.controller.page!.round().clamp(
+      0,
+      widget.itemCount - 1,
+    );
+    _goTo(position, target, _motionDuration);
   }
 
-  void _interrupt(PointerEvent _) => _drag?.cancel();
+  void _interrupt(PointerEvent _) {
+    _notches = 0;
+    _drag?.cancel();
+  }
 
   void _clear() {
     _drag = null;
     _position = null;
+    _pendingPage = null;
     _idle?.cancel();
     _idle = null;
     _distance = 0;
@@ -142,15 +268,14 @@ class _QuestionWheelPagerState extends State<QuestionWheelPager>
 
   @override
   Widget build(BuildContext context) {
-    final smoothWheel =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    final handleMouseWheel = QuestionWheelSettings.isSupported;
     return PageView.builder(
       controller: widget.controller,
       onPageChanged: widget.onPageChanged,
       itemCount: widget.itemCount,
       itemBuilder: (context, index) {
         final child = widget.itemBuilder(context, index);
-        if (!smoothWheel) return child;
+        if (!handleMouseWheel) return child;
         return Listener(
           behavior: HitTestBehavior.translucent,
           onPointerSignal: _onSignal,
