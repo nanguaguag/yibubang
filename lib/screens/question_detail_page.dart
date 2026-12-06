@@ -22,7 +22,7 @@ class MyCustomScrollBehavior extends MaterialScrollBehavior {
   @override
   Set<PointerDeviceKind> get dragDevices => {
     PointerDeviceKind.touch,
-    PointerDeviceKind.mouse,
+    // Keep primary mouse drags available for text selection.
     PointerDeviceKind.trackpad,
   };
 

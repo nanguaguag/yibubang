@@ -121,10 +121,12 @@ class ReadingContent extends StatelessWidget {
     super.key,
     required this.child,
     this.applyTypography = true,
+    this.selectable = false,
   });
 
   final Widget child;
   final bool applyTypography;
+  final bool selectable;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -141,6 +143,7 @@ class ReadingContent extends StatelessWidget {
           final width = layout.maxWidth == 0
               ? available
               : math.min(layout.maxWidth, available);
+          final content = selectable ? SelectionArea(child: child) : child;
           return Padding(
             padding: EdgeInsets.symmetric(horizontal: inset),
             child: Align(
@@ -159,9 +162,9 @@ class ReadingContent extends StatelessWidget {
                           height: layout.lineHeight,
                           letterSpacing: layout.letterSpacing,
                         ),
-                        child: child,
+                        child: content,
                       )
-                    : child,
+                    : content,
               ),
             ),
           );

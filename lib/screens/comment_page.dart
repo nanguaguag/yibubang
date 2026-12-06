@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -829,15 +830,43 @@ class CommentItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      margin: const EdgeInsets.all(8.0),
-      child: InkWell(
-        onTap: () => _showOptions(context, comment),
-        borderRadius: BorderRadius.circular(16),
-        child: Padding(
-          padding: const EdgeInsets.all(8.0),
-          child: _commentContent(comment, context),
+    void showOptions() => _showOptions(context, comment);
+
+    return FocusableActionDetector(
+      actions: {
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            showOptions();
+            return null;
+          },
+        ),
+      },
+      child: Builder(
+        builder: (context) => Card(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: Focus.of(context).hasPrimaryFocus
+                ? BorderSide(color: Theme.of(context).colorScheme.primary)
+                : BorderSide.none,
+          ),
+          margin: const EdgeInsets.all(8.0),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onSecondaryTap: showOptions,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              supportedDevices: const {
+                PointerDeviceKind.touch,
+                PointerDeviceKind.stylus,
+                PointerDeviceKind.invertedStylus,
+              },
+              onTap: showOptions,
+              child: Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: _commentContent(comment, context),
+              ),
+            ),
+          ),
         ),
       ),
     );
