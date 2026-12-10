@@ -423,7 +423,8 @@ class _QuestionGridPageState extends State<QuestionGridPage> {
       final int targetIndex = lastQIndex.clamp(0, questions.length - 1).toInt();
       final result = await Navigator.push(
         context,
-        adaptivePageRoute(
+        studyPageRoute(
+          context,
           builder: (context) => QuestionDetailPage(
             chapter: _currentChapter,
             questions: questions,
@@ -863,7 +864,8 @@ class _QuestionGridPageState extends State<QuestionGridPage> {
             _savedScrollOffset = _scrollController.offset;
             final result = await Navigator.push(
               context,
-              adaptivePageRoute(
+              studyPageRoute(
+                context,
                 builder: (context) => QuestionDetailPage(
                   chapter: _currentChapter,
                   questions: questions,
