@@ -34,7 +34,7 @@
 - [快速上手与构建](#-快速上手与构建)
 - [功能进展 (Roadmap)](#-功能进展-roadmap)
 - [界面预览](#-界面预览)
-- [社区交流与开源许可 / Community & License](#-社区交流与开源许可--community--license)
+- [社区交流与开源许可 / Community & License](#社区交流与开源许可--community--license)
 
 ---
 

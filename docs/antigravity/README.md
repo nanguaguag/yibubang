@@ -1,16 +1,12 @@
-# 开发知识库索引
+# 工程知识库
 
-当前日期：2026-11-23。App源码2.2.5+215，用户库schema25、题库schema1；AI后端00018-q7c/100%。[项目文档总目录](../README.md) · [完整当前进度](../CURRENT_STATUS.md)
+[文档总目录](../README.md) · 开发前依次读[当前开发状态](DEVELOPMENT_STATUS.md)和[交接](SESSION_HANDOFF.md)。
 
-| 文档 | 使用场景 |
+| 工作 | 依据 |
 | --- | --- |
-| [DEVELOPMENT_STATUS](DEVELOPMENT_STATUS.md) / [SESSION_HANDOFF](SESSION_HANDOFF.md) | 每次启动/结束必读，当前完成项、未完成项和下一步 |
-| [AGENT_RULES](AGENT_RULES.md) / [PROJECT_MEMORY](PROJECT_MEMORY.md) | 工作区保护、数据契约与跨平台约束 |
-| [ARCHITECTURE](ARCHITECTURE.md) / [database_current](database_current.md) | 当前调用链、生命周期与数据库来源 |
-| [FEATURE_MATRIX](FEATURE_MATRIX.md) / [KNOWN_ISSUES](KNOWN_ISSUES.md) | 功能/缺陷与实际验证范围 |
-| [TECHNICAL_DEBT](TECHNICAL_DEBT.md) / [DECISIONS](DECISIONS.md) | 剩余技术债与决策依据 |
-| [TESTING_STRATEGY](TESTING_STRATEGY.md) | 当前门禁、历史探针和实机边界 |
-| [QUESTION_BANK_SPEC](QUESTION_BANK_SPEC.md) / [QUESTION_BANK_MANAGEMENT_DESIGN](QUESTION_BANK_MANAGEMENT_DESIGN.md) | 题库制作与订阅设计；保留明确标注的历史基线 |
-| [审计与修复记录](audits/README.md) / [历史档案](../archive/README.md) | 原始问题证据与后续修复；不替代当前源码核验 |
+| 工作区保护、代理协作、PR | [代理规则](AGENT_RULES.md) · [长期契约](PROJECT_MEMORY.md) · [审查流程](PR_REVIEW_WORKFLOW.md) |
+| 架构和数据 | [调用链](ARCHITECTURE.md) · [数据库](database_current.md) · [技术决策](DECISIONS.md) · [题库规范和管理](../question-banks/README.md) |
+| 实现与验证 | [功能矩阵](FEATURE_MATRIX.md) · [测试策略](TESTING_STRATEGY.md) · [生产发布](../operations/README.md) |
+| 排障与维护 | [已知问题](KNOWN_ISSUES.md) · [待修台账](TECHNICAL_DEBT.md) · [历次审计](audits/README.md) · [档案](../archive/README.md) |
 
-先读状态/交接，再按任务类型定向阅读，检查Git现场后修改。沿完整UI→Controller→Repository→SQLite/Network调用链核验；源码存在不等于业务已验证。结束时更新对应文档并复核diff。只有用户授权时才commit/push/部署。
+新增任务沿 UI、控制器、仓库、SQLite 或网络路径核对行为。记录测试环境和未验证范围。目录保留既有代理的必读路径，所有工具共用。

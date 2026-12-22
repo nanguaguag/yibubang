@@ -1,10 +1,10 @@
 # PR_REVIEW_WORKFLOW.md - 医不帮 (yibubang) Pull Request 代码审查工作流
 
-> 2026-11-13整理：本文保留对应专项的详细规范/历史基线。当前项目schema25、内置AI与最新部署/验证以[当前进度](../CURRENT_STATUS.md)和[交接](SESSION_HANDOFF.md)为准；未经重新核查不套用历史行号。
+> 各开发工具共用此流程。先查[开发状态](DEVELOPMENT_STATUS.md)和[交接](SESSION_HANDOFF.md)。
 
-> **适用场景**：使用 Antigravity Agent 审核外部贡献者或团队成员提交的 Pull Request (PR)。
+> **适用场景**：审核外部贡献者或团队成员提交的 Pull Request (PR)。
 > **核心工具支撑**：GitHub CLI (`gh`) + Git 只读命令 + Flutter 静态分析与测试。
-> **基准知识库索引**：[`docs/antigravity/README.md`](README.md) 与 [`AGENTS.md`](../../AGENTS.md)。
+> **基准知识库索引**：[`docs/antigravity/README.md`](README.md) 与 [代理规则](AGENT_RULES.md)。
 
 ---
 
@@ -14,7 +14,7 @@
    - 审查过程中**禁止直接合并 (merge)、改写或推送远端分支**。
    - 所有审查结论以结构化报告形式呈现在会话中，由项目维护者（人类开发者）决定是否 Approve 或 Merge。
 2. **知识库与铁律守护 (Guardianship of Core Invariants)**：
-   - 任何 PR 代码若违反 [`AGENTS.md`](../../AGENTS.md) 与 [`PROJECT_MEMORY.md`](PROJECT_MEMORY.md) 中的底层铁律（如尝试写入只读题库、破坏全局 Question ID 契约、失活 Context 跳转等），**直接一票否决 (REQUEST_CHANGES)**。
+   - 任何 PR 代码若违反 [代理规则](AGENT_RULES.md) 与 [`PROJECT_MEMORY.md`](PROJECT_MEMORY.md) 中的底层铁律（如尝试写入只读题库、破坏全局 Question ID 契约、失活 Context 跳转等），**直接一票否决 (REQUEST_CHANGES)**。
 3. **区分事实与推测 (Evidence-Based Review)**：
    - 指出问题必须附带具体文件路径、行号、代码片段与触发条件，禁止凭空臆测。
 4. **严防代码回归 (Anti-Regression)**：

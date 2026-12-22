@@ -175,7 +175,7 @@ AI/教材共用100搜索/天，图片独立1000/天与60/分钟；原PDF仅本�
 | 制作规范与现有机制汇报 | VERIFIED（文档） | docs/antigravity/QUESTION_BANK_SPEC.md v1.1 | schema v1、原始 ID、manifest、只读/ATTACH、本地 Python 对照；private 远端未访问 |
 | 旧单体库回退/题库切换 | VERIFIED / TESTED | DatabaseHelper._initDB；QuestionBankRepository.selectBank / setEnabled | 既有逻辑保持，管理导航回归 |
 
-统一管理方案最终调用链和逐条测试证据见 [QUESTION_BANK_MANAGEMENT_DESIGN.md](../../antigravity/QUESTION_BANK_MANAGEMENT_DESIGN.md) 第 9 节。下列第 2～6 节是历史审计，缺陷状态请以 DEVELOPMENT_STATUS / KNOWN_ISSUES 当前状态为准。
+统一管理方案最终调用链和逐条测试证据见 [QUESTION_BANK_MANAGEMENT_DESIGN.md](../../question-banks/QUESTION_BANK_MANAGEMENT_DESIGN.md) 第 9 节。下列第 2～6 节是历史审计，缺陷状态请以 DEVELOPMENT_STATUS / KNOWN_ISSUES 当前状态为准。
 
 ---
 

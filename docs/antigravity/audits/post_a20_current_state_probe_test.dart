@@ -1,4 +1,4 @@
-// 当前源码审计探针：M01/M02现已断言正确行为，M13保留未修现状；全部数据位于临时目录。
+// 当前源码审计探针，临时目录仅含合成数据。RECHECK_DEBT 打开 M12/M13 的预期行为断言。
 // 探针位于 docs，分析器不会将其识别为 test 目录；仅这里调用现有测试钩子。
 // ignore_for_file: invalid_use_of_visible_for_testing_member
 import 'dart:async';
@@ -12,9 +12,11 @@ import 'package:yibubang/db/database_helper.dart';
 import 'package:yibubang/db/data_transfer.dart';
 import 'package:yibubang/db/question_bank_manager.dart';
 import 'package:yibubang/db/user_database_coordinator.dart';
+import 'package:yibubang/models/answer_statistics.dart' as stats;
 import 'package:yibubang/models/spaced_review_item.dart';
 import 'package:yibubang/repositories/spaced_review_repository.dart';
 import 'package:yibubang/screens/choosed_subjects_page.dart';
+import 'package:yibubang/screens/daily_plan_page.dart';
 import 'package:yibubang/screens/daily_review_page.dart';
 import 'package:yibubang/services/cloud_sync_service.dart';
 import 'package:yibubang/services/daily_review_service.dart';
@@ -27,7 +29,7 @@ void main() {
   late String previousPath;
   late String bankPath;
   late Database userDb;
-  late Database bank;
+  Database? bank;
   setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -92,7 +94,8 @@ void main() {
   tearDown(() async {
     DatabaseHelper.setDatabaseForTesting(null);
     await QuestionBankDatabaseManager().closeAll();
-    await bank.close();
+    await bank?.close();
+    bank = null;
     await UserDBHelper().close();
     await databaseFactory.setDatabasesPath(previousPath);
     await dir.delete(recursive: true);
@@ -148,7 +151,25 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('正常默认卡片入口使用配置的算法服务（遵循已保存fsrs配置）', (tester) async {
+  const recheck = bool.fromEnvironment('RECHECK_DEBT');
+  if (recheck) {
+    for (final day in [DateTime(2026, 3, 8), DateTime(2026, 11, 1)]) {
+      test('M12 洛杉矶夏令时切换日的统计截止时间 $day', () {
+        final next = DateTime(day.year, day.month, day.day + 1);
+        expect(
+          next.difference(day).inHours,
+          isNot(24),
+          reason: '请设置 TZ=America/Los_Angeles',
+        );
+        expect(
+          DateTime.fromMillisecondsSinceEpoch(stats.tomorrowStartMs(day)),
+          next,
+        );
+      });
+    }
+  }
+
+  Future<void> checkReviewRoute(WidgetTester tester, Widget home) async {
     await tester.runAsync(() async {
       await createBank(1);
       final repo = SpacedReviewRepository();
@@ -171,19 +192,27 @@ void main() {
         SpacedAlgorithmType.fsrsLite,
       );
     });
-    await tester.pumpWidget(
-      const MaterialApp(home: Scaffold(body: DailyReviewCard())),
-    );
+    await tester.pumpWidget(MaterialApp(home: home));
     await drainWidgetIo(tester, find.text('开始今日打卡'));
     await tester.tap(find.text('开始今日打卡'));
     await tester.pump();
     await drainWidgetIo(tester, find.byType(DailyReviewPage));
     final page = tester.widget<DailyReviewPage>(find.byType(DailyReviewPage));
     expect(page.service, isNotNull);
-    expect(page.service!.engine.algorithmType, SpacedAlgorithmType.fsrsLite);
+    final algorithm = page.service!.engine.algorithmType;
     await drainWidgetIo(tester, find.text('审计正面'));
     await tester.pumpWidget(const SizedBox.shrink());
+    expect(algorithm, SpacedAlgorithmType.fsrsLite);
+  }
+
+  testWidgets('独立卡片入口使用已保存的 FSRS 配置', (tester) async {
+    await checkReviewRoute(tester, const Scaffold(body: DailyReviewCard()));
   });
+  if (recheck) {
+    testWidgets('M13 每日计划进入打卡使用已保存的 FSRS 配置', (tester) async {
+      await checkReviewRoute(tester, const DailyPlanPage());
+    });
+  }
 
   test('十万题冷投影、热投影、全量重建队头等待与完整概览计时', () async {
     await createBank(100000);
@@ -260,7 +289,7 @@ void main() {
     )).single.values.single;
     // ignore: avoid_print
     print(
-      'AUDIT_METRICS sqlite=$sqlite questions=100000 cold_projection_ms=$coldMs alias_projection_10_ms=$hot10Ms alias_sql_changes=$aliasChanges canonical_projection_10_ms=$canonical10Ms rebuild_ms=$rebuildMs select1_queue_ms=$queueMs full_summary_3_ms=$summary3Ms bank_bytes=${await File(bankPath).length()} stamp_match=${stamp == requestedStamp} requested_stamp=$requestedStamp stored_stamp=$stamp database_path=${bank.path}',
+      'AUDIT_METRICS sqlite=$sqlite questions=100000 cold_projection_ms=$coldMs alias_projection_10_ms=$hot10Ms alias_sql_changes=$aliasChanges canonical_projection_10_ms=$canonical10Ms rebuild_ms=$rebuildMs select1_queue_ms=$queueMs full_summary_3_ms=$summary3Ms bank_bytes=${await File(bankPath).length()} stamp_match=${stamp == requestedStamp} requested_stamp=$requestedStamp stored_stamp=$stamp database_path=${bank!.path}',
     );
   });
 }

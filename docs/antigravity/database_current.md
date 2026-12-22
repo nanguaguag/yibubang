@@ -1,12 +1,12 @@
 # 当前数据库契约
 
-更新2026-11-13。用户库schema25，题库schema1；准确DDL由[database_helper.dart](../../lib/db/database_helper.dart)及各install方法定义。[旧详细设计](../archive/development-history/database_current.md)记录v13阶段，不再作为当前完整字段清单。
+2026-12-22 核对。用户库schema26，题库schema1；准确DDL由[database_helper.dart](../../lib/db/database_helper.dart)及各install方法定义。[旧详细设计](../archive/development-history/database_current.md)记录v13阶段，不再作为当前完整字段清单。
 
 ## 物理隔离和版本
 
 正式QuestionBank/<bank_id>/<bank_id>.sqlite只读；Question全局单列id；跨库共享用户状态，所有答题/收藏/Activities/笔记写user_data.sqlite。聚合采用[data_transfer.dart](../../lib/db/data_transfer.dart)的ATTACH规范。制作/更新只写独立暂存文件，不向正式题库执行DDL/DML。
 
-schema25在v24基础上仅增加AI会话表；本轮检索条目/选择修复没有schema变化。此前CloudOutbox、DurableSyncQueue、NoteSyncStore、QuestionProjection、ReviewEvents的升级顺序/索引以各install与_onUpgrade为准，不复制过期字段清单。
+[UserDBHelper.schemaVersion](../../lib/db/database_helper.dart#L256) 为 26。v25 增加 AI 会话表，v26 为 YkbBankSyncState 增加 manifest_cursor、manifest_partial_json 和 manifest_cursor_identity。本轮修复未升级用户库或正式题库格式。RefreshProgress 与 YkbDelta 日志仅用于私有暂存，发布前移除。此前CloudOutbox、DurableSyncQueue、NoteSyncStore、QuestionProjection、ReviewEvents的升级顺序/索引以各install与_onUpgrade为准，不复制过期字段清单。
 
 ## 本地AI表
 

@@ -1,6 +1,6 @@
 # 当前架构与调用链
 
-更新2026-11-13；用户库schema25/题库schema1。[旧详细架构](../archive/development-history/ARCHITECTURE.md)保留历史字段/行号，当前核查以源码为准。
+2026-12-22 核对，用户库 schema26、题库 schema1。[旧详细架构](../archive/development-history/ARCHITECTURE.md)保留历史字段/行号，当前核查以源码为准。
 
 ## 本地内容与用户行为
 
@@ -14,9 +14,10 @@
 - **万题高速传输优化**：
   1. 当待发送 JSON 字节 > 16KB 时自动 GZip 压缩（`Content-Encoding: gzip`），Worker 使用 `DecompressionStream('gzip')` 解压；
   2. 中间分片附带 `push_only: true`，跳过 `pullChanges` 全表扫描，最后分片统一拉取合并；
-  3. 服务端 [sync_v2.ts](../../backend/src/sync_v2.ts) 采用并发 `Promise.all` 幂等查重与多行 `ON CONFLICT DO UPDATE`（每条 SQL 参数 $\le 91$，严守 D1 100 参数上限），500 题仅需 ~92 条 SQL + 1 次 `db.batch`；
+  3. 服务端 [pushMutations](../../backend/src/sync_v2.ts#L127) 并发查重并按事件组合业务写入，超过 200 条语句时沿完整事件边界拆分。每个事务覆盖事件和对应投影，旧版本历史错标另行对账。
   4. 若遇极端情况返回 500/超时，客户端自动将批次由 500 降级为 150/50 断点续传。
-- **整库冷备链路（Cloudflare R2）**：[cloud_backup_service.dart](../../lib/services/cloud_backup_service.dart) 将 `user_data.sqlite` 执行 WAL checkpoint 截断并 GZip 压缩后上传 R2（`/api/backup/*`），还原时带 `.restore_bak` 回滚保护。
+- **整库冷备链路（Cloudflare R2）**　[encodeUserSnapshot](../../lib/services/cloud_backup_service.dart#L44) 在协调区确认 WAL 已合并，复制快照后在独立 Isolate 计算哈希并压缩。恢复使用 [replaceDatabaseBytes](../../lib/db/record_sync_service.dart#L102) 的校验、写前日志和回滚。
+- 2026-12-22 的[修复记录](audits/DISCUSSION_36_REPAIR.md)对应 `1a69af4`，服务端发布范围见[运维回执](../operations/SYNC_2026-12-22.md)。
 - **通用 Markdown 与图片预览**：[app_markdown.dart](../../lib/widgets/app_markdown.dart) 统一承载 AI 搜索、闪卡、每日复习的 GFM/LaTeX/图片渲染（图片统一居中、固定占位防闪跳、点击直达 `FullScreenImageView`）。
 
 ## AI与教材

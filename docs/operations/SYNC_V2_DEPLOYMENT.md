@@ -1,3 +1,5 @@
+> 2026-11-15 首次发布记录，文中版本和回退步骤仅适用于当时。后续发布见[运维目录](README.md)。
+
 # 云同步协议 v2 发布记录
 
 2026-11-15；起始 `main@468e72b` / 工作区干净。用户明确要求升级云服务，授权本次 D1 增量迁移与 Worker 发布。未修改 Flutter 产品代码、用户库 schema25、题库 schema1、AI 服务或教材资源；未执行 Git commit/push。
@@ -29,9 +31,9 @@ D1 迁移执行 23 条语句、195.43ms，计入 **77,813 rows_written**，高�
 ## 验证
 
 - 后端 `node --test test/*.mjs` **11/11**；TypeScript `tsc --noEmit`、Worker dry-run 打包通过。
-- 新增 [deployment_test.mjs](../../../backend/test/deployment_test.mjs) 与 [v1 DDL 夹具](../../../backend/test/fixtures/schema_v1.sql)：验证真实线上结构升级、20,850 条合成历史完整分页、数据/凭据保留、幂等回填、无数据库访问的健康入口及同步鉴权/ACK/零写入。
+- 新增 [deployment_test.mjs](../../backend/test/deployment_test.mjs) 与 [v1 DDL 夹具](../../backend/test/fixtures/schema_v1.sql)：验证真实线上结构升级、20,850 条合成历史完整分页、数据/凭据保留、幂等回填、无数据库访问的健康入口及同步鉴权/ACK/零写入。
 - Flutter 同步/outbox/首页刷新相关 **18/18**，本轮未重复全量358项；Flutter 产品代码没有改动。
-- [生产 HTTP 冒烟脚本](../../../backend/scripts/smoke_v2.py) 使用独立注册账号和口令恢复的第二设备：501 条按 500+1 拉完；401/426、精确 ACK、旧事件重试不覆盖新答案、删除墓碑及另一设备重放防复活全部通过。
+- [生产 HTTP 冒烟脚本](../../backend/scripts/smoke_v2.py) 使用独立注册账号和口令恢复的第二设备：501 条按 500+1 拉完；401/426、精确 ACK、旧事件重试不覆盖新答案、删除墓碑及另一设备重放防复活全部通过。
 - 实际 `CloudSyncService` + 两个临时 `user_data.sqlite` 联网探针 **1/1**：全分页下载、上传题目/流水、ACK 清队列、新库恢复答案/收藏/77ms用时、删除传播到原库、空同步游标稳定且不回流。只使用测试账号；未读取或上传真实本机用户库。测试装置先关闭 Flutter 默认假 HTTP 才进行联网，最初装置失败不算生产失败。
 - 正式主域健康和同步验证通过；备用域只确认发布绑定，未做中国大陆 DNS/SNI 实机验收。
 

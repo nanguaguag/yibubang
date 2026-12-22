@@ -5,7 +5,7 @@
 > **文档状态**：当前生效版本（Current Implementation）；题库统一管理 Commit f011283，用户库 v13 / 题库 schema v1（2026-11-07）。
 > **基准代码**：`yibubang` 客户端当前代码库（`lib/`）及数据生产端（`docs/yikaobang/`）
 > **数据文件**：`docs/yikaobang/data/`、`docs/yikaobang/data/question_banks/`
-> **演进参考**：前期调研与升级方案详见 [docs/gpt/database_research.md](../codex/database_research.md)、[docs/gpt/upgrade_database.md](../codex/upgrade_database.md) 与 [docs/gpt/database_updated.md](../codex/database_updated.md)
+> **演进参考**：前期调研与升级方案详见 [docs/gpt/database_research.md](../sync-research/database_research.md)、[docs/gpt/upgrade_database.md](../sync-research/upgrade_database.md) 与 [docs/gpt/database_updated.md](../sync-research/database_updated.md)
 
 ---
 

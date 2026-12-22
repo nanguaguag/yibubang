@@ -85,7 +85,7 @@ Textbook search covers 53 books and 20,669 pages with book filters, keyword high
 
 The backend uses Cloud Run and Search's built-in Answer/streamAnswer. Model selection uses cached/bundled catalogs with bounded background refresh; the app does not contact Google's model documentation directly. Original PDFs stay local; clean text is indexed and private R2 serves page images. Medical facts, symbols and formulas should be checked against source pages; promotion eligibility and actual bills remain unverified.
 
-Current source version is 2.2.5+215, user database schema25. AI conversations do not participate in cross-device sync; sync protocol-v2 server publication and real-account validation remain separate work. See [Release Notes](docs/release-notes/v2.2.5.md) for details.
+See the [current build and database versions](docs/antigravity/DEVELOPMENT_STATUS.md) and [release notes](docs/release-notes/README.md). Protocol v2 is deployed. AI conversations stay out of incremental sync. See the [Worker deployment record](docs/operations/SYNC_2026-12-22.md) for the checks performed.
 
 [AI operations](docs/ai-search/README.md) · [Retrieval limits](docs/ai-search/RETRIEVAL_LIMITS.md) · [Costs](docs/ai-search/COSTS_AND_BUILTIN_MODELS.md) · [Current progress](docs/CURRENT_STATUS.md)
 
@@ -241,7 +241,7 @@ flutter build linux                # Linux Binary
 
 ### Validation and Development Docs
 
-Local verification with the CI SDK, Flutter 3.50.0 / Dart 3.14.0: 357 Flutter tests passed and 3 live tests skipped by default. The missing `await` flagged by CI is fixed, and the settings test avoids unrelated automatic-update networking. Both `dart analyze` and `flutter analyze --no-fatal-infos` pass with no errors or warnings and 119 deprecation infos. The earlier backend suite passed 39 tests; remote platform Actions have not been rerun.
+See the [test strategy and verification history](docs/antigravity/TESTING_STRATEGY.md) for automated tests, device checks and outstanding validation.
 
 [Documentation](docs/README.md) · [Handoff](docs/antigravity/SESSION_HANDOFF.md) · [Validation](docs/ai-search/VALIDATION.md)
 

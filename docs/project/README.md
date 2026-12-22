@@ -16,7 +16,7 @@
 
 ## 平台与下载
 
-支持Android、macOS、Windows、Linux，iOS适配中。当前源码版本2.2.5+215；详见 [v2.2.5 发布说明](../release-notes/v2.2.5.md)。
+支持 Android、macOS、Windows、Linux，iOS 适配中。详见[源码与发布状态](../antigravity/DEVELOPMENT_STATUS.md)和[版本说明](../release-notes/README.md)。
 
 [GitHub Releases](https://github.com/nanguaguag/yibubang/releases) · [Gitee镜像](https://gitee.com/pumpkin_melon/yibubang/releases)
 
@@ -34,7 +34,7 @@ flutter build apk --debug
 
 ## 数据和协作
 
-用户库schema25，题库schema1。题库文件只读，用户状态单独保存；AI会话不加入现有跨设备同步。同步协议v2服务端发布/真实账号验证仍待独立处理；不要把已实现客户端等同于已完成线上同步验收。
+[题库只读，用户状态独立保存](../antigravity/database_current.md)。AI 会话不参与增量同步。[同步协议 v2 已上线](../operations/README.md)，整库备份另含本机数据库内容。
 
 [开发交接](../antigravity/SESSION_HANDOFF.md) · [架构](../antigravity/ARCHITECTURE.md) · [数据库](../antigravity/database_current.md) · [测试](../antigravity/TESTING_STRATEGY.md)
 

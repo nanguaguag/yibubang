@@ -1,6 +1,6 @@
 # 医不帮 (yibubang) AI 编程代理工作规则与行动准则
 
-> **适用范围**：所有接入本项目进行代码理解、Bug 修复、需求开发、性能优化和技术重构的 AI 编程代理（Antigravity Agent）。
+> **适用范围**：所有接入本项目进行代码理解、Bug 修复、需求开发、性能优化和技术重构的 AI 编程代理。
 > **基准知识库索引**：[docs/antigravity/README.md](README.md)
 
 ---
@@ -11,7 +11,7 @@
 
 1. **查阅当前开发基线与交接状态**：
    - 必读文件：[`docs/antigravity/DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md) 与 [`docs/antigravity/SESSION_HANDOFF.md`](SESSION_HANDOFF.md)。
-   - 明确当前所处阶段（例如当前为：审计完成，知识库已建立，Sprint 1 待开始）、已分配的 Bug ID / Sprint 范围。
+   - 明确当前所处阶段、已分配的 Bug ID / Sprint 范围。
 2. **按任务类型精准定向读取知识库**（禁止每次无差别全量加载所有文档以浪费上下文）：
    - **涉及架构、数据流与生命周期**：查阅 [`docs/antigravity/ARCHITECTURE.md`](ARCHITECTURE.md)。
    - **涉及功能实现状态与业务逻辑**：查阅 [`docs/antigravity/FEATURE_MATRIX.md`](FEATURE_MATRIX.md)。

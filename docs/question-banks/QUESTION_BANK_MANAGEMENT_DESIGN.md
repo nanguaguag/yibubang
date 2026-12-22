@@ -1,6 +1,6 @@
 # 题库来源、更新与本地变更管理方案
 
-> 2026-11-13整理：本文保留对应专项的详细规范/历史基线。当前项目schema25、内置AI与最新部署/验证以[当前进度](../CURRENT_STATUS.md)和[交接](SESSION_HANDOFF.md)为准；未经重新核查不套用历史行号。
+> 本文保留题库专项原始基线。后续改动见[题库专题](README.md)，最新数据库和服务状态见[开发状态](../antigravity/DEVELOPMENT_STATUS.md)。
 
 > 日期：2026-11-07；历史审计基线：7da98f4；原方案实现 Commit：f011283；最新反馈切片：093f4ef。
 > 状态：完整方案已实现，源码调用链核对完成；flutter analyze --no-pub 0 issues、flutter test --no-pub 135/135。实机验收边界见第 9 节。

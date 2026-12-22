@@ -1,8 +1,10 @@
-# 当前AI搜索验收
+# AI 搜索阶段验收 · 2026-11-13
+
+> 仅记录当次验证。最新门禁和工具链见[测试策略](../antigravity/TESTING_STRATEGY.md)。
 
 更新2026-11-13；Cloud Run东京00018-q7c/100%。[历史分阶段验收](../archive/ai-search/VALIDATION.md)保留旧Gemini/100额度/12条/旧修订记录；当前以下状态优先。
 
-## 最新验证
+## 当时的验证结果
 
 - Windows复习fixture修复本机验收：3.44/3.50该文件各11 PASS、3.50全量357 PASS/3联网默认skip；数据准备改两批事务，保留500条过滤后续页q_4行为和30秒门禁。dart analyze/CI分析均0 errors/warnings、119 infos；Windows修复后原生CI尚未重跑。2b80da1的Android/macOS/Linux远程已成功；AI后端/付费生成/教材数据没有重复部署或上传。
 - Android工具链修复本机验收：固定Flutter3.44.6/Java17/AGP8.11.1/Gradle8.14，开启依赖检查；release通用80.1MB及3分ABI28.5MB/30.4MB/32.1MB均构建成功，包名/2.2.3+213/ABI与签名校验通过。dart analyze与CI分析No issues，全量357 PASS/3联网默认skip；日志.local/android-3.44-*，新修复尚未push或正式发布。旧4deacbb的Linux/macOS远程成功，Windows独立测试超时待处理。

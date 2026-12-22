@@ -1,56 +1,55 @@
-# 当前技术债与后续验证
+# 待修和验证台账
 
-更新2026-11-13；原DEBT/AI/M各阶段全文在[历史技术债](../archive/development-history/TECHNICAL_DEBT.md)。A01–A20源码修复、M01/M02/M03隐藏Tab切片和教材/Markdown实现已完成；旧“尚未处理/未提供53本”不再表示当前状态。
+2026-12-22 核对至 `1a69af4`。**还有 19 个工程待办，其中 4 项未实施、15 项部分完成。** 优先级建议为 P1 十项、P2 九项。另列 8 组验证和 5 类条件性工作。这里按可独立验收的维护主题计数，不能把 19 项都解释为已复现的线上故障。
 
-| 范围 | 后续工作 |
+[历史清单逐组对照及重现命令](audits/DEBT_RECHECK_2026-12-22.md) · [已知问题](KNOWN_ISSUES.md) · [旧台账原文](../archive/2026-12-22/TECHNICAL_DEBT.md)
+
+- 沿用原始 M 编号。相同根因、不同阶段的测试及历史别名只计一次。补充项使用本页短编号，便于交接。
+- “部分”表示已有相关实现，仍有明确代码工作。“未实施”表示所列具体缺口尚无处理。历史证据不足、环境待测及产品选择单独列出。
+- **先核查 V1**。旧 Worker 的跨批错误已在隔离环境复现。未读取生产数据，无法判断哪些账号需要补救。M08、M14 涉及条件性数据风险，优先于一般性能优化。
+
+## P1 数据一致性、可复现错误和阻塞
+
+| 编号 | 状态 | 代码证据与剩余工作 | 验收条件 |
+| --- | --- | --- | --- |
+| M08 | 部分 | [CloudOutbox._mutations](../../lib/db/cloud_outbox.dart) 一页共享读取快照，但流水在重发时重新读实体。[pullChanges](../../backend/src/sync_v2.ts) 的上界只限制变更序号，JOIN 读取最新值。需明确重放内容、分页语义和账号及换库代际 | 丢 ACK 后修正实体再重试，身份与内容一致。跨水位同题更新符合选定协议，换号或换库拒绝旧响应 |
+| M14 | 部分 | [旧迁移备份 _backupLegacyFilesInternal](../../lib/repositories/question_bank_repository.dart) 已防并发重命名，仍仅复制主文件。与已修的 R2 快照分开。[exportRecords、_extractSqlite](../../lib/db/record_sync_service.dart) 仍整包读写 | 含未合并 WAL 的迁移后副本可独立完整恢复。大 ZIP 流式处理，磁盘满、强杀及替换失败保住旧库 |
+| H1 | 未实施 | [智能更新 _run](../../lib/services/ykb_bank_smart_sync_service.dart) 能恢复可识别的暂存。旧版已删除 stage 和 .basehash 且误记完成的章缺少一次性校验 | 无暂存且假完成样本先比对内容，再安全补齐，跨账号及重复运行安全 |
+| H2 | 未实施 | [DurableSyncQueue._settings、_eligible](../../lib/db/durable_sync_queue.dart) 只按操作类型过滤。[每日复习](../../lib/services/daily_review_service.dart) 入队前有专属开关，队列缺来源字段 | 区分普通和复习作答、斩题。旧任务明确标为未知来源，关闭、重开和手动重试均不误发或丢失 |
+| H3 | 部分 | 控制台已减敏，但 [SyncResponseCache.record](../../lib/services/ykb_sync_service.dart) 仍按任务和题号保留最近 200 条完整请求及响应。[NoteService._processUploadItem](../../lib/services/note_service.dart) 也写入这一缓存，需限定诊断内容及账号范围 | 切号、退出及复制诊断时不透出上一个账号的笔记、附件或作答内容。尚无对外泄漏证据 |
+| M13 | 部分 | [每日计划 initState、build](../../lib/screens/daily_plan_page.dart) 注入默认 SM-2，[卡片 _ensureConfiguredService](../../lib/widgets/daily_review_card.dart) 优先采用注入值。已复现选择 FSRS 后从计划进入仍用 SM-2 | 计划、独立卡片进入的预测和保存一致，切设置后下次会话生效，保留显式测试注入 |
+| M12 | 未实施 | [getPeriodStats、tomorrowStartMs、nextWeekStartMs](../../lib/models/answer_statistics.dart) 仍在 Dart 累计明细，以固定 24 小时计算日界。洛杉矶两次切换均复现偏一小时 | 按日历构造边界，日、周、小时图和明细一致。十万条流水仅返回所需聚合 |
+| M05 | 部分 | [UserDatabaseCoordinator.run](../../lib/db/user_database_coordinator.dart) 仍是 FIFO。云事务已按耗时调批，首次 [QuestionProjection.refresh](../../lib/db/question_projection.dart) 和换库仍可阻塞保存。含 DEBT-13、F3 | 分开记录等待与持锁时间，后台分片有让出点，验证前台不饥饿、跨库统计原子性及故障恢复 |
+| M07 | 部分 | [pushMutations](../../backend/src/sync_v2.ts) 批写幂等，缺共享 D1 用量预算、分日推送和重启后冷却。含 DEBT-12 | 实测读写计量，多账号并发下可控退避，重启续传不重复确认，配额耗尽仍保留待发 |
+| M10 | 部分 | [loadPage](../../lib/repositories/question_search_repository.dart) 已按末题 ID 分页，五列 LIKE 无命中仍扫描。[getSubjectTreeByIdentity](../../lib/models/subject.dart)、[getChaptersBySubject](../../lib/models/chapter.dart)、[复习概览 _scopePoolCounts](../../lib/services/daily_review_service.dart) 仍动态拼 IN 参数。含 DEBT-05、RISK-03 | 以 999 参数预算跑大目录和投影就绪概览。对比中文无命中及多库延迟，检索索引独立于只读题库并保留回退 |
+
+## P2 启动、网络、题库和工程维护
+
+| 编号 | 状态 | 代码证据与剩余工作 | 验收条件 |
+| --- | --- | --- | --- |
+| M03 | 部分 | [initializeActiveBank](../../lib/repositories/question_bank_repository.dart) 和隐藏页延迟加载已实现。[启动 _initializeQuestionBank](../../lib/main.dart) 仍启动全目录，课程页重复恢复主题。含 F1 | 冷、热、升级分测首屏可交互和后台任务重叠，非活动库工作不争用关键时段 |
+| M04 | 部分 | [getTodaySummary](../../lib/services/daily_review_service.dart) 已合并同一在途请求并支持投影聚合。[计划页](../../lib/screens/daily_plan_page.dart) 完成后卡片仍再取概览，[getSubjectsWithChapters](../../lib/screens/choosed_subjects_page.dart) 逐课程读章 | 一次刷新一次概览，批查章节，换计划或数据变更后正确失效 |
+| M06 | 部分 | [协议 v2 已发布](../operations/SYNC_V2_DEPLOYMENT.md)。[健康接口](../../backend/src/index.ts) 未报告特性、构建及 schema 能力 | 旧协议、缺特性的 v2、当前服务有明确兼容矩阵，能力不符保留队列并提示 |
+| M09 | 部分 | [CloudSyncService._request](../../lib/services/cloud_sync_service.dart) 已取消读取、明确 HTTP 错误不切站，但主备各有超时，格式错误仍可能切站 | 整次操作共用期限，坏响应快速失败，断流可取消，账号及配额错误不重试 |
+| M11 | 部分 | 已删题库写接口。[DatabaseHelper.database](../../lib/db/database_helper.dart) 缓存静态连接，[openBank](../../lib/db/question_bank_manager.dart) 仍按库 ID 缓存 | 统一句柄所有权，约束路径、版本和读租期。并发开库、换库和删除不复用旧连接 |
+| M15 | 部分 | 状态归档已整理，Android 已统一 stable。[发布 verify](../../.github/workflows/release.yml) 尚缺同步后端类型检查、协议测试和迁移门禁，Actions v4 仍待评估。含 DEBT-11 | 在 CI 复核后端、兼容迁移及多平台矩阵，避免只通过 Flutter 即放行 |
+| DEBT-07 | 部分 | [智能更新 _fetchManifest](../../lib/services/ykb_bank_smart_sync_service.dart) 已支持目录断点，旧分支仍取根的直接入口。自动整树 [BankRefreshWindow.open](../../lib/services/bank_creation_service.dart) 缓存一天。含 F2 | 深层身份无遗漏，慢速大库跨天能完成，不因过期反复从头抓取 |
+| DEBT-09 | 部分 | 自动整树刷新可续，手动及 [BankCreationService.create](../../lib/services/bank_creation_service.dart) 没有同等持久任务。旧章节仍使用 +delta，整树沿用 nextVersion | 新建、手动重建中断后能恢复，版本与履历一致 |
+| N1 | 未实施 | D7 已合并同题统计。[评论 _initData](../../lib/screens/comment_page.dart) 和[笔记 _loadNotes](../../lib/screens/question_detail/question_note_view.dart) 还缺按可见性合并与过期请求治理 | 对比 100 次翻题的请求数、峰值并发及字节数，迟到结果不串题或账号 |
+
+## 单独验证
+
+| 编号 | 需要的证据 |
 | --- | --- |
-| Discussion #36 后续性能 | 2026-12-05 已拆 Android 独立校验和同步小事务；首次全量投影/完整换库事务仍需分代设计，云冷备 SHA/GZip 仍需后台 Isolate/流式快照；Android 13 合成实机已测：独立校验时轻量 SQL P95 2–3ms，百条云事务时约 190ms，需继续按耗时预算/真实页面评估；stage 热日志恢复遗漏已补修 |
-| Discussion #36 历史状态修复 | 有旧 `.basehash`/stage 可识别并强制重验；旧版本已删除所有暂存痕迹却把章标已同步的情况，需另设计一次性内容核验，不能根据不存在的证据恢复；旧队列无复习来源字段，复习专属开关无法细分存量义务 |
-| 同步M06等 | 协议v2/schema已于2026-11-15发布，独立账号闭环通过；真实用户、D1全天计费/持久冷却、payload/seq一致性模型及平台恢复 |
-| 启动M03–M05 | 目录分阶段初始化、概览SQL/共享缓存、调度/FIFO观测；真实字体窄屏卡片与设备profile |
-| 数据M10–M15 | 剩余IN参数预算、FTS旁挂检索、句柄单所有者、统计DST残留、流式归档/WAL备份与平台故障验证（M13默认算法factory已完成） |
-| AI滥用 | 安装凭据不能替代Play Integrity/App Attest/账号/人机验证；共享出口限额评估；未来代理入口重审可信IP链 |
-| 检索覆盖 | 25片段非穷尽，Google实际采用子集；若需求变为全面比较，独立设计迭代检索/来源约束与质量benchmark |
-| 模型/网络 | 官网表解析维护、退役模型与备用快照标记；Cloud Run目标地区可达性不因目录离线回退而自动解决 |
-| 医学质量 | 375页公式/符号、版次ISBN、167答案分歧、6923配图文字；质量标记需GET/Search抽查，不只看成功回执 |
-| 迁移 | 实际Embedding/Qdrant接口、向量成功基线与检索质量尚未验收；更换模型必须同模型/维度文档和查询 |
-| 费用/发布 | 专项赠金适用SKU、Advanced实际计量、共享免费范围/Worker订阅；TTL/出网/附属服务；真机/国内网络/Release |
-| CI | Android日常与Release构建已统一Flutter stable，工具链升级至AGP 9.1.1与Gradle 9.5.0，消除了固定3.44.6的分裂状态。历史Node/action提示仍独立评估，未改发布tag |
+| V1 | 在获准的生产副本比对历史事件、投影、墓碑及后续覆盖。区分幂等无变化与真正缺失，先出清单再决定补救。旧安装及旧备份另查私有日志残留，不直接写正式库 |
+| V2 | Discussion #36 的版本、卡住时间、脱敏线程栈和同步时间线。隔离 Profile 复验慢帧、前台 SQL、云合并、冷备与恢复内存、超大章峰值及取消时延。原生扫描启动后仍可能跑完 |
+| V3 | 新 Worker 用获准测试账号验 ACK、分页、删除、弱网、真实负载和 D1 全天计量。医考帮核对笔记真实创建 ID、写入幂等性、权限与目标地区网络 |
+| V4 | 补用户库 v2/v3 独立历史样本、脱敏异常库，旧 Android SQLite、Windows 锁、macOS 别名及 Linux 恢复。FFI 和合成夹具不替代系统文件故障 |
+| V5 | 多平台构建、覆盖升级、原生导入导出、真机字体与窄屏卡片、图片手势、Release 长跑和目标网络。跳过的联网测试独立列证 |
+| V6 | 教材 375 页符号、239 个稀疏候选、36 页无文字、版次和 ISBN，以及 167 题答案分歧、6923 题图片信息。集合可能重叠，需人工复核，新增元数据核对 GET 和 Search |
+| V7 | AI、存储、订阅、共享额度及赠金实际账单，含过期删除和出网。旧估算不代表真实支出 |
+| V8 | 安装凭据滥用、共享 IP 误限、模型目录及退役回退、Cloud Run 可达性。代理链变化须重新确认可信来源 |
 
-## Discussion #36：本次提交保留的未完成项
+## 条件性工作
 
-本轮按用户要求先提交已验证的修复。下列事项随提交保留，不表示已完成，也不把合成数据验证当作故障用户 ANR 的根因确认。当前没有约定统一的数值性能 SLO；未制定、未测量与已测但仍有等待分别记录，不能凭空宣称某个数字已达标。
-
-### 未完成的缺陷与行为边界
-
-| 事项 | 当前事实与影响 | 后续处理与验收 |
-| --- | --- | --- |
-| 冷备份主 Isolate CPU 与整库内存开销 | `CloudBackupService.createBackup` 仍把整个用户库读入内存，并同步执行 SHA-256/GZip；大用户库可能阻塞 UI，取消事件也要等同步计算结束才被处理 | 使用一致快照，后台 Isolate/流式校验压缩；验证备份可还原、与并发答题一致，并测 UI 长任务及内存峰值 |
-| 首次全量投影、完整换库的长临界区 | `QuestionBankRepository._installValidatedFile` 的全局协调区仍包含 ATTACH、用户库事务及投影/统计重建；本轮累计章节增量优化不覆盖首次建立或完整替换 | 先量化锁等待/持有耗时，再设计投影分代构建与短事务发布；保留崩溃恢复、跨库共享答案及统计原子性 |
-| 百条云事务仍令前台读等待 | `CloudOutbox.mergePageBatched` 按条数/估算字节限流，尚无按耗时自适应的事务预算；实机前台轻量 SQL P95 188.695ms | 缩小/自适应调整批次，减少事务内平台往返；保持页内容、position 与最终 cursor 的恢复协议，复测等待分布 |
-| 2.2.6 已丢失所有暂存痕迹的历史状态 | 若旧版本已经删掉 stage 和 `.basehash`，却把章节标成已同步，本轮无法仅靠不存在的证据自动识别；不能保证漏同步内容已被补齐 | 另设计一次性强制内容核验/迁移标记；覆盖没有 stage、错误完成状态、账号/科目变化和重复执行 |
-| 旧上传义务缺少复习来源 | 旧队列未记录答题/斩题是否来自每日复习，无法用复习专属开关区分这部分存量义务 | 补齐来源元数据并明确旧数据策略；验证开关关闭不丢任务、不错误发送，重开/手动重试语义一致 |
-| 故障用户日常卡死尚未复现 | 本机只做了隔离合成数据测试；没有故障用户的脱敏历史库、真实账号/网络与 ANR 线程栈 | 用脱敏副本验证冷启动 2–4 分钟、关闭同步、前后台、强杀续传及多次重复启动；采集帧、队列、锁和 CPU 证据 |
-
-### 未达到或尚未验收的指标
-
-| 指标 | 当前证据 | 状态与缺口 |
-| --- | --- | --- |
-| 同步期间前台读不被明显拖慢 | 云百条事务下 48 次轻量查询：P95 188.695ms、最大 216.433ms；同设备独立校验期间 122 次查询 P95 3.023ms | 云事务读等待尚未消除；需单独制定时延预算并调优，不能用独立校验结果代表整个同步链路 |
-| 全局数据库锁短时持有 | 20 万题首次导入整体约 6 秒，但包含校验、拷贝、哈希与投影 | 锁等待/持有时间尚未单独量化；整体耗时不能当作持锁耗时，更不能标记已满足短临界区目标 |
-| 真实页面在同步/备份下保持帧预算 | 简易探针云合并帧总耗时 P95 3.508ms、最大 16.426ms，事件循环最大间隔 19.429ms | 真实题目、Markdown、图片页面与冷备份期间未验收；60Hz/120Hz 应分别按刷新率统计，不能外推为全 App 无卡顿 |
-| 大历史库备份 CPU、内存及取消时延有界 | 主 Isolate SHA/GZip 路径仍存在，尚无该路径的大库耗时及内存峰值数据 | 未测量、未达成验收；已验证的读取取消与 ACK 行为不代表同步 CPU 工作可被立即取消 |
-| 超大章节的完整同步资源上限 | 私有 stage 按章原子事务，章内每批最多 100 题是 SQL 分片，并非每 100 题提交一次事务 | 超大章完整抓取/解密/映射/哈希/写入的峰值内存、最长 SQL 和取消时延尚未统一量化 |
-| 跨设备/Release 长期无 ANR | Android 13 单机、SQLite 3.32.2、插件 2.4.0/2.4.6 合成探针通过；本地分析 0 issues、486 PASS/3 skip | 故障用户实机、低端机、目标网络、各平台及 Release 长时间回归未完成；3 个默认联网 skip 不计作通过 |
-
-### 未实施的重构与下一步顺序
-
-1. **备份一致快照与计算分离**：尚未把 checkpoint 后读活动库文件的流程改为可验证的一致快照协议，也未迁移 SHA/GZip 至工作 Isolate 或流式处理；必须同时验证恢复正确性与并发写入。
-2. **同步事务按耗时预算调度**：尚未实现根据实测耗时调整批次、合并批量 SQL/减少平台往返；首先处理已测到约 190ms 的前台读等待，保留云页断点原子性。
-3. **投影分代与安装发布协议**：尚未实施后台构建新投影、短事务切换可见代、旧代回收；题库文件版本/读句柄租约与安装发布边界也未重构。需独立设计迁移、并发读写与各崩溃窗口。
-4. **历史状态一次性核验及队列来源迁移**：尚未实现无暂存痕迹的旧章节强制核验，也未扩展旧队列的复习来源协议；先确定兼容策略，再做幂等迁移。
-5. **完整链路观测与验收**：尚未形成统一的锁等待/持有、最长 SQL、工作 Isolate、任务取消与帧耗时观测；原生独立校验启动后仍会完成扫描，取消只阻止后续安装，原生扫描抢占/中断未实现。
-
-下一次优先从已知 CPU 阻塞的冷备份路径与已测到的云事务读等待入手；首次投影分代属于独立设计任务。本次只记录这些未完成工作，不以提交现有修复代替后续实施。原始实机数字与测试边界见 [测试与验证策略](TESTING_STRATEGY.md#2026-12-05-discussion-36-android-合成数据实机验证)。
-
-设计依据见[后续维护审计](audits/POST_A20_STARTUP_SYNC_MAINTENANCE_AUDIT.md)，完成记录见[A01–A20](audits/A01_A20_REPAIR_LOG.md)及[启动修复](audits/HOME_STARTUP_OPTIMIZATION_LOG.md)。用户未授权这些后续改造时，只记录范围，不实施。
+按需求另立项，暂不计入待修数。① 更强的设备证明或账号防滥用。② 超过 25 个片段的迭代检索及覆盖评测。③ Embedding 与向量库迁移、成功基线和检索质量验证。④ 旧合并库 AI 引用兜底。⑤ 固定学习时区与完整 FSRS 效果评测。
