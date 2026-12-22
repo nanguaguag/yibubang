@@ -27,7 +27,7 @@ jobs:
         run: flutter test
 
       - name: Build macOS app
-        run: flutter build macos --release
+        run: python3 scripts/build_macos_ci.py
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
