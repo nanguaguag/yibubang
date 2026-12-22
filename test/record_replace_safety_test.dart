@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
+import 'package:yibubang/services/cloud_backup_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -53,6 +55,17 @@ void main() {
     return zipDatabase(bytes);
   }
 
+  test('冷备在独立快照压缩，解压校验后可恢复含 WAL 的答案', () async {
+    final (checksum, size, compressed) = await encodeUserSnapshot();
+    final bytes = gzip.decode(compressed);
+    expect(bytes.length, size);
+    expect(sha256.convert(bytes).toString(), checksum);
+    final live = await UserDBHelper().database;
+    await live.update('Question', {'user_answer': 'B'});
+    expect(await RecordSyncService.replaceDatabaseBytes(bytes), true);
+    final restored = await UserDBHelper().database;
+    expect((await restored.query('Question')).single['user_answer'], 'A');
+  });
   test('坏SQLite及题库冒充用户库被拒绝，原答案与笔记完整保留', () async {
     await expectLater(
       RecordSyncService.importReplace(zipDatabase([1, 2, 3])),

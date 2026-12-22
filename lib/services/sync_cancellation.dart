@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class SyncCancelled implements Exception {
@@ -27,7 +28,33 @@ class SyncCancellation {
   final String? owner;
   final bool? loggedIn;
   final bool Function()? stillValid;
-  final _cancelled = Completer<void>();
+  bool _cancelled = false;
+  final _waiters = <void Function()>{};
+  // 每个任务按来源保留一个空闲连接。并发读取各用独立连接，超时只关闭自己的连接。
+  final _idle = <String, http.Client>{};
+
+  static Future<http.Response> withClient(
+    Uri uri,
+    Future<http.Response> Function(http.Client) send, {
+    required bool replayable,
+  }) async {
+    final task = replayable ? current : null;
+    final client = task?._idle.remove(uri.origin) ?? http.Client();
+    var retained = false;
+    try {
+      final pending = send(client);
+      if (task == null) return await pending;
+      final result = await task.read(pending);
+      if (_active.contains(task) && !task._idle.containsKey(uri.origin)) {
+        task._idle[uri.origin] = client;
+        retained = true;
+      }
+      return result;
+    } finally {
+      if (!retained) client.close();
+    }
+  }
+
   bool _writeSent = false;
   void markWriteSent() => _writeSent = true;
 
@@ -40,7 +67,11 @@ class SyncCancellation {
   });
 
   void cancel() {
-    if (!_cancelled.isCompleted) _cancelled.complete();
+    if (_cancelled) return;
+    _cancelled = true;
+    for (final stop in _waiters.toList()) {
+      stop();
+    }
   }
 
   static void settingDisabled(String key) {
@@ -73,7 +104,7 @@ class SyncCancellation {
         settings.any((key) => prefs.getBool(key) == false)) {
       cancel();
     }
-    if (_cancelled.isCompleted) throw SyncCancelled(requestSent: _writeSent);
+    if (_cancelled) throw SyncCancelled(requestSent: _writeSent);
   }
 
   Future<T> run<T>(Future<T> Function() work) async {
@@ -83,25 +114,35 @@ class SyncCancellation {
       return await runZoned(work, zoneValues: {_zoneKey: this});
     } finally {
       _active.remove(this);
+      for (final client in _idle.values) {
+        client.close();
+      }
+      _idle.clear();
     }
   }
 
   /// 仅用于可安全重放的网络读取。发出的非幂等写请求继续等待 ACK。
-  Future<T> read<T>(Future<T> pending, void Function() abort) async {
-    final stopped = _cancelled.future.then<T>((_) {
-      abort();
-      throw SyncCancelled(requestSent: _writeSent);
-    });
-    final result = await Future.any([pending, stopped]);
-    await check();
-    return result;
+  Future<T> read<T>(Future<T> pending) async {
+    final stopped = Completer<T>();
+    void stop() =>
+        stopped.completeError(SyncCancelled(requestSent: _writeSent));
+    _waiters.add(stop);
+    try {
+      final race = Future.any([pending, stopped.future]);
+      if (_cancelled) stop();
+      final result = await race;
+      await check();
+      return result;
+    } finally {
+      _waiters.remove(stop);
+    }
   }
 
   Future<void> delay(Duration duration) async {
     final done = Completer<void>();
     final timer = Timer(duration, done.complete);
     try {
-      await read(done.future, timer.cancel);
+      await read(done.future);
     } finally {
       timer.cancel();
     }

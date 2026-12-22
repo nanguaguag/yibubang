@@ -1,13 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown/markdown.dart' as md;
-import 'package:yibubang/common/comment_flashcard.dart';
+import 'package:yibubang/models/comment.dart';
 
 void main() {
   test('keeps a text-only comment unchanged', () {
     const content = '  评论内容\n\n';
     for (final imageUrl in ['', '  ', 'not a URL', 'file:///tmp/image.png']) {
       expect(
-        buildCommentFlashcardBack(content: content, imageUrl: imageUrl),
+        buildCommentFlashcardBack(content: content, imgWatermark: imageUrl),
         content,
       );
     }
@@ -17,7 +17,7 @@ void main() {
     const imageUrl = 'https://example.test/image(1).png?width=500';
     final back = buildCommentFlashcardBack(
       content: '第一段\n\n第二段',
-      imageUrl: ' $imageUrl ',
+      imgWatermark: ' $imageUrl ',
     );
     final paragraphs = md.Document(
       extensionSet: md.ExtensionSet.gitHubFlavored,
@@ -32,7 +32,7 @@ void main() {
   test('works when the image is the entire comment', () {
     final back = buildCommentFlashcardBack(
       content: '   ',
-      imageUrl: 'https://example.test/image.png',
+      imgWatermark: 'https://example.test/image.png',
     );
     expect(back, '![评论图片](<https://example.test/image.png>)');
   });

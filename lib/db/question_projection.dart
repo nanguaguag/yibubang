@@ -62,9 +62,11 @@ class QuestionProjection {
       where: 'bank_id=?',
       whereArgs: [bankId],
     );
+    // 按目标复合主键的首个变化列写入，减少大库随机插入及索引页分裂。
     await tx.rawInsert(
       '''INSERT OR IGNORE INTO QuestionRelations
-      SELECT ?,question_id,identity_id,subject_id,chapter_id FROM $alias.IdentityQuestion''',
+      SELECT ?,question_id,identity_id,subject_id,chapter_id FROM $alias.IdentityQuestion
+      ORDER BY question_id''',
       [bankId],
     );
     await tx.insert('QuestionProjectionState', {

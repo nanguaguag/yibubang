@@ -183,6 +183,36 @@ class YkbPullService {
     }
   }
 
+  /// 按响应里的题号读取章节，避免对未返回的题目分配内存。
+  static Future<Map<String, ({String chapterId, String parentId})>>
+  loadQuestionMetadata(Database bankDb, List records) async {
+    final ids = records
+        .whereType<Map>()
+        .map((r) => r['question_id']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    final bankQuestionMap = <String, ({String chapterId, String parentId})>{};
+    for (var start = 0; start < ids.length; start += 400) {
+      await SyncCancellation.checkpoint();
+      final chunk = ids.skip(start).take(400).toList();
+      final rows = await bankDb.query(
+        'Question',
+        columns: ['id', 'chapter_id', 'chapter_parent_id'],
+        where: "id IN (${List.filled(chunk.length, '?').join(',')})",
+        whereArgs: chunk,
+      );
+      for (final row in rows) {
+        bankQuestionMap[row['id'].toString()] = (
+          chapterId: row['chapter_id']?.toString() ?? '',
+          parentId: row['chapter_parent_id']?.toString() ?? '',
+        );
+      }
+    }
+
+    return bankQuestionMap;
+  }
+
   Future<YkbPullResult> _pullBank(
     String bankId,
     Stopwatch sw,
@@ -211,22 +241,7 @@ class YkbPullService {
       );
     }
 
-    // 预取当前题库所有题目的章节归属，消除循环内 N+1 题库查询
-    final bankQuestionMap = <String, ({String chapterId, String parentId})>{};
-    final bankQuestions = await bankDb.query(
-      'Question',
-      columns: ['id', 'chapter_id', 'chapter_parent_id'],
-    );
-    for (final row in bankQuestions) {
-      final qid = row['id']?.toString() ?? '';
-      if (qid.isEmpty) continue;
-      bankQuestionMap[qid] = (
-        chapterId: row['chapter_id']?.toString() ?? '',
-        parentId: row['chapter_parent_id']?.toString() ?? '',
-      );
-    }
-
-    await ensureQuestionCountProjection(bankId, bankPath: bankDb.path);
+    var projectionReady = false;
     var fetched = 0;
     var applied = 0;
     var skipped = 0;
@@ -275,6 +290,9 @@ class YkbPullService {
       debugPrint(
         '[YkbPullService] identity=$identityId 拉取到 ${list.length} 条记录',
       );
+
+      // 仅按本次云端记录分片预取章节归属，避免空响应也扫描整库及循环内 N+1。
+      final bankQuestionMap = await loadQuestionMetadata(bankDb, list);
 
       // 收集本身份下属于当前题库的合法记录
       final validItems =
@@ -347,6 +365,11 @@ class YkbPullService {
       }
 
       if (validItems.isEmpty) continue;
+      if (!projectionReady) {
+        await SyncCancellation.checkpoint();
+        await ensureQuestionCountProjection(bankId, bankPath: bankDb.path);
+        projectionReady = true;
+      }
 
       for (var offset = 0; offset < validItems.length;) {
         await SyncCancellation.checkpoint();

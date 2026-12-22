@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../common/request.dart';
 import '../../models/question.dart';
 import '../../models/question_stat.dart';
 
 /// 题目统计视图：展示难度星级、全网作答情况及用户个人历史作答正确率
-class QuestionStatView extends StatelessWidget {
+class QuestionStatView extends StatefulWidget {
   final Question question;
   final UserQuestion userQuestion;
 
@@ -15,14 +16,57 @@ class QuestionStatView extends StatelessWidget {
     required this.userQuestion,
   });
 
+  @override
+  State<QuestionStatView> createState() => _QuestionStatViewState();
+}
+
+class _QuestionStatViewState extends State<QuestionStatView> {
+  Question get question => widget.question;
+  UserQuestion get userQuestion => widget.userQuestion;
+  late Future<QuestionStat?> _stat;
+  (String, String?, String?, String)? _key;
+  SharedPreferences? _prefs;
+  String? _owner;
+
+  String? get _currentOwner =>
+      _prefs?.getBool('loggedin') == true ? _prefs?.getString('user_id') : null;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  @override
+  void didUpdateWidget(QuestionStatView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _refresh();
+  }
+
+  void _refresh() {
+    final key = (
+      question.id,
+      question.nativeAppId,
+      question.appId,
+      userQuestion.userAnswer,
+    );
+    if (_key == key && _owner == _currentOwner) return;
+    _key = key;
+    _stat = _fetchQuestionStat();
+  }
+
   Future<QuestionStat?> _fetchQuestionStat() async {
     final resolvedAppId = question.nativeAppId?.isNotEmpty == true
         ? question.nativeAppId!
         : (question.appId?.isNotEmpty == true ? question.appId! : '1');
 
+    final id = question.id;
+    _prefs ??= await SharedPreferences.getInstance();
+    if (!mounted) return null;
+    _owner = _currentOwner;
     final response = await basicReq('/allquestion/main/stat', method: 'GET', {
       'module_type': '1',
-      'question_id': question.id,
+      'question_id': id,
       'app_id': resolvedAppId,
     });
     final data = response['data'];
@@ -35,7 +79,7 @@ class QuestionStatView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<QuestionStat?>(
-      future: _fetchQuestionStat(),
+      future: _stat,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting ||
             snapshot.hasError ||

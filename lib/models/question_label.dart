@@ -28,14 +28,11 @@ class QuestionLabel {
   }
 }
 
-final Map<String, List<QuestionLabel>> _labelCache = {};
+final _labelCache =
+    <(String?, String, String, String, String), List<QuestionLabel>>{};
 
 /// 从医考帮获取题目标签
 Future<List<QuestionLabel>> fetchQuestionLabels(Question question) async {
-  if (_labelCache.containsKey(question.id)) {
-    return _labelCache[question.id]!;
-  }
-
   try {
     final prefs = await SharedPreferences.getInstance();
     final identityId = question.identityId?.isNotEmpty == true
@@ -44,6 +41,15 @@ Future<List<QuestionLabel>> fetchQuestionLabels(Question question) async {
     final subjectId = question.chapterParentId ?? '';
     final appId = question.appId?.isNotEmpty == true ? question.appId! : '1';
 
+    final key = (
+      prefs.getBool('loggedin') == true ? prefs.getString('user_id') : null,
+      appId,
+      identityId,
+      subjectId,
+      question.id,
+    );
+    final cached = _labelCache[key];
+    if (cached != null) return cached;
     final params = <String, dynamic>{
       'question_id': question.id,
       'subject_id': subjectId,
@@ -59,11 +65,12 @@ Future<List<QuestionLabel>> fetchQuestionLabels(Question question) async {
       method: 'GET',
     );
 
-    if (resp['code'] == '200' && resp['data'] is List) {
+    if (resp['code']?.toString() == '200' && resp['data'] is List) {
       final list = (resp['data'] as List)
           .map((e) => QuestionLabel.fromJson(e as Map<String, dynamic>))
           .toList();
-      _labelCache[question.id] = list;
+      if (_labelCache.length >= 256) _labelCache.remove(_labelCache.keys.first);
+      _labelCache[key] = list;
       return list;
     }
   } catch (e) {

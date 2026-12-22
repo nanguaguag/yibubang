@@ -24,6 +24,36 @@ void main() {
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
 
+  test('中途取消更新不启动安装且清理临时文件', () async {
+    SharedPreferences.setMockInitialValues({});
+    final dir = await Directory.systemTemp.createTemp('update-cancel-');
+    addTearDown(() => dir.delete(recursive: true));
+    final uri = Uri.parse('https://update.fixture.invalid/build.apk');
+    final updater = AppUpdateService.androidFixture(
+      manifestUri: uri,
+      cacheDirectory: dir,
+      install: (_) async => fail('取消后不能安装'),
+    );
+    final download = UpdateDownload();
+    await http.runWithClient(
+      () => expectLater(
+        updater.downloadAndInstall(
+          updateData: {
+            'latest_app': '2.2.7',
+            'assets': {'android': uri.toString()},
+          },
+          onProgress: (n, _) {
+            if (n > 0) download.cancel();
+          },
+          download: download,
+        ),
+        throwsA(isA<HttpException>()),
+      ),
+      () => MockClient((_) async => http.Response.bytes([1, 2, 3], 200)),
+    );
+    expect(await dir.list().toList(), isEmpty);
+  });
+
   test(
     'synthetic Android update leaves study and multi-device state intact',
     () => HttpOverrides.runZoned(

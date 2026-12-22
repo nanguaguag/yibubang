@@ -15,6 +15,21 @@ import '../common/github_proxy.dart';
 import '../common/version_utils.dart';
 import 'windows_update_installer.dart';
 
+/// 绑定单次安装包下载，关闭对话框时只终止自己的请求。
+class UpdateDownload {
+  http.Client? _client;
+  bool _cancelled = false;
+
+  void cancel() {
+    _cancelled = true;
+    _client?.close();
+  }
+
+  void _check() {
+    if (_cancelled) throw const HttpException('下载已取消');
+  }
+}
+
 /// 应用检查更新与下载安装管理服务
 class AppUpdateService {
   static final AppUpdateService _instance = AppUpdateService._internal();
@@ -195,6 +210,7 @@ class AppUpdateService {
   Future<void> downloadAndInstall({
     required Map<String, dynamic> updateData,
     required void Function(int received, int? total) onProgress,
+    UpdateDownload? download,
   }) async {
     final isAndroidFixture = _fixtureInstall != null;
     final rawUrl = resolvePlatformDownloadUrl(
@@ -213,11 +229,15 @@ class AppUpdateService {
       exit(0);
     }
 
+    download?._check();
     final client = http.Client();
+    download?._client = client;
     try {
       final request = http.Request('GET', Uri.parse(acceleratedUrl));
       request.headers.addAll(GitHubProxyConfig.defaultHeaders);
-      final response = await client.send(request);
+      final response = await client
+          .send(request)
+          .timeout(const Duration(seconds: 30));
 
       if (response.statusCode != 200) {
         throw HttpException('下载失败：HTTP ${response.statusCode}');
@@ -240,22 +260,39 @@ class AppUpdateService {
       }
 
       final filePath = p.join(tempDir.path, fileName);
-      final file = File(filePath);
-      if (await file.exists()) {
-        await file.delete();
+      final partial = File(
+        '$filePath.${DateTime.now().microsecondsSinceEpoch}.part',
+      );
+      late final File file;
+      try {
+        var received = 0;
+        onProgress(0, contentLength);
+        final stream = response.stream.timeout(const Duration(seconds: 30)).map(
+          (chunk) {
+            download?._check();
+            received += chunk.length;
+            onProgress(received, contentLength);
+            return chunk;
+          },
+        );
+        // addStream 提供写入背压，在完整接收之前保留原来的下载文件。
+        final sink = partial.openWrite();
+        try {
+          await sink.addStream(stream);
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+        download?._check();
+        if (received == 0 ||
+            (contentLength != null && received != contentLength)) {
+          throw const HttpException('安装包下载不完整');
+        }
+        file = await partial.rename(filePath);
+      } finally {
+        if (await partial.exists()) await partial.delete();
       }
-
-      final sink = file.openWrite();
-      var received = 0;
-      onProgress(0, contentLength);
-
-      await for (final chunk in response.stream) {
-        sink.add(chunk);
-        received += chunk.length;
-        onProgress(received, contentLength);
-      }
-      await sink.flush();
-      await sink.close();
+      download?._check();
 
       final fixtureInstall = _fixtureInstall;
       if (fixtureInstall != null) {
@@ -277,6 +314,7 @@ class AppUpdateService {
         debugPrint('[AppUpdateService] 拉起安装返回结果: ${result.message}');
       }
     } finally {
+      download?._client = null;
       client.close();
     }
   }
@@ -412,15 +450,14 @@ open -n "\$TARGET_APP"
         ? detectAndroidAbi(buildNumber: _cachedBuildNumber)
         : null;
 
+    UpdateDownload? active;
+    bool isDownloading = false;
+    double progress = 0.0;
+    String downloadBtnText = targetAbi != null ? '应用内下载 ($targetAbi)' : '应用内下载';
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogCtx) {
-        bool isDownloading = false;
-        double progress = 0.0;
-        String downloadBtnText =
-            targetAbi != null ? '应用内下载 ($targetAbi)' : '应用内下载';
-
         return StatefulBuilder(
           builder: (context, setDialogState) {
             return AlertDialog(
@@ -486,9 +523,12 @@ open -n "\$TARGET_APP"
               actions: [
                 // 按钮 1：取消
                 TextButton(
-                  onPressed: isDownloading
+                  onPressed: isDownloading && Platform.isWindows
                       ? null
-                      : () => Navigator.of(dialogCtx).pop(),
+                      : () {
+                          active?.cancel();
+                          Navigator.of(dialogCtx).pop();
+                        },
                   child: const Text('取消'),
                 ),
                 // 按钮 2：应用内下载 (带 0% -> 100% 动态变化)
@@ -502,10 +542,15 @@ open -n "\$TARGET_APP"
                             downloadBtnText = '0%';
                           });
 
+                          final download = active = UpdateDownload();
                           try {
                             await downloadAndInstall(
+                              download: download,
                               updateData: updateData,
                               onProgress: (received, total) {
+                                if (!context.mounted || download._cancelled) {
+                                  return;
+                                }
                                 if (total != null && total > 0) {
                                   final p = received / total;
                                   setDialogState(() {
@@ -516,6 +561,7 @@ open -n "\$TARGET_APP"
                                 }
                               },
                             );
+                            if (!context.mounted || download._cancelled) return;
                             setDialogState(() {
                               downloadBtnText = Platform.isMacOS
                                   ? '100% (正在重启)'
@@ -523,6 +569,7 @@ open -n "\$TARGET_APP"
                               isDownloading = false;
                             });
                           } catch (e) {
+                            if (!context.mounted || download._cancelled) return;
                             debugPrint('[AppUpdateService] 应用内下载异常: $e');
                             setDialogState(() {
                               isDownloading = false;
@@ -539,13 +586,15 @@ open -n "\$TARGET_APP"
                 ),
                 // 按钮 3：浏览器打开
                 TextButton(
-                  onPressed: () async {
-                    Navigator.of(dialogCtx).pop();
-                    final uri = Uri.parse(browserUrl);
-                    if (await canLaunchUrl(uri)) {
-                      await launchUrl(uri);
-                    }
-                  },
+                  onPressed: isDownloading
+                      ? null
+                      : () async {
+                          Navigator.of(dialogCtx).pop();
+                          final uri = Uri.parse(browserUrl);
+                          if (await canLaunchUrl(uri)) {
+                            await launchUrl(uri);
+                          }
+                        },
                   child: const Text('浏览器打开'),
                 ),
               ],
@@ -553,6 +602,6 @@ open -n "\$TARGET_APP"
           },
         );
       },
-    );
+    ).whenComplete(() => active?.cancel());
   }
 }

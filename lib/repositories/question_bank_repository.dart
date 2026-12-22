@@ -20,6 +20,7 @@ import '../models/question_bank.dart';
 import '../models/bank_content_state.dart';
 import '../models/bank_source.dart';
 import '../services/question_bank_file_service.dart';
+import '../services/bank_sync_staging.dart';
 
 typedef DownloadProgressCallback =
     void Function(int receivedBytes, int? totalBytes);
@@ -645,6 +646,7 @@ class QuestionBankRepository {
     Future<BankImportMode?> Function(QuestionBank existing)? onConflict,
     Set<String>? affectedChapterIds,
     String? expectedBaseHash,
+    bool fromSyncStaging = false,
     Future<void> Function(Transaction tx, QuestionBank bank)? onInstalled,
   }) async {
     final source = File(sourcePath);
@@ -761,8 +763,10 @@ class QuestionBankRepository {
           historyAction: existing?.isInstalled == true ? '更新题库' : '创建/导入',
           addedCount: addedCount,
           upstream: upstream,
-          validatedSourceHash:
-              sourceHash ?? await _computeFileSha256InIsolate(databasePath),
+          fromSyncStaging: fromSyncStaging,
+          validatedSourceHash: fromSyncStaging
+              ? null
+              : sourceHash ?? await _computeFileSha256InIsolate(databasePath),
           affectedChapterIds: affectedChapterIds,
           expectedBaseHash: expectedBaseHash,
           onInstalled: onInstalled,
@@ -793,6 +797,7 @@ class QuestionBankRepository {
     String? validatedSourceHash,
     Set<String>? affectedChapterIds,
     String? expectedBaseHash,
+    bool fromSyncStaging = false,
     Future<void> Function(Transaction tx, QuestionBank bank)? onInstalled,
   }) async {
     final bankId = metadata['bank_id'] as String;
@@ -815,6 +820,10 @@ class QuestionBankRepository {
       if (await staging.exists()) await staging.delete();
       await SyncCancellation.checkpoint();
       await File(sourcePath).copy(stagingPath);
+      if (fromSyncStaging) {
+        await BankSyncStaging.cleanInstallCopy(stagingPath);
+        await SyncCancellation.checkpoint();
+      }
       fileSize = await staging.length();
       hash = await _computeFileSha256InIsolate(stagingPath);
       if (validatedSourceHash == null || hash != validatedSourceHash) {

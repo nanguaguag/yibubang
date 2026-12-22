@@ -29,6 +29,8 @@ Future<Map<String, dynamic>> basicReq(
     throw StateError('同步账号已切换，任务保留');
   }
 
+  // 只给发出的副本加签，调用方可能复用参数或将其写入同步诊断缓存。
+  params = Map<String, dynamic>.of(params);
   // 如果已登录则附加登录信息
   final requestToken = loggedin ? prefs.getString('token') : null;
   if (loggedin) {
@@ -58,72 +60,54 @@ Future<Map<String, dynamic>> basicReq(
   Uri uri = Uri.parse(rootUrl + url);
   debugPrint('[API-REQ] >>> $method $url');
 
-  final client = http.Client();
   final canReplay =
       method == 'GET' ||
       url == '/allquestion/question/list' ||
       url == '/allquestion/question/chapter';
-  Future<http.Response> waitForResponse(Future<http.Response> pending) {
-    final task = SyncCancellation.current;
-    return task != null && canReplay
-        ? task.read(pending, client.close)
-        : pending;
-  }
-
   http.Response response;
   try {
-    if (method == "POST") {
-      if (!canReplay) SyncCancellation.current?.markWriteSent();
-      response = await waitForResponse(
-        client.post(uri, headers: headers, body: params).timeout(timeout),
-      );
-    } else if (method == "GET") {
+    if (method == 'GET') {
       uri = uri.replace(
         queryParameters: params.map((k, v) => MapEntry(k, v?.toString() ?? '')),
       );
-      response = await waitForResponse(
-        client.get(uri, headers: headers).timeout(timeout),
-      );
-    } else {
-      debugPrint('[API-REQ] Unknown method: $method');
-      return {"msg": "Unknown Method"};
+    } else if (method != 'POST') {
+      return {'msg': 'Unknown Method'};
     }
+    response = await SyncCancellation.withClient(uri, (client) {
+      if (!canReplay) SyncCancellation.current?.markWriteSent();
+      return (method == 'POST'
+              ? client.post(uri, headers: headers, body: params)
+              : client.get(uri, headers: headers))
+          .timeout(timeout);
+    }, replayable: canReplay);
   } catch (e, stack) {
-    debugPrint('[API-ERROR] <<< $method $url exception: $e');
+    debugPrint('[API-ERROR] <<< $method $url exception: ${e.runtimeType}');
     debugPrint('$stack');
     rethrow;
-  } finally {
-    client.close();
   }
 
-  if (response.statusCode != 200) {
-    debugPrint(
-      '[API-RESP] <<< $method $url [${response.statusCode}], raw body: ${response.body.isEmpty ? "<EMPTY>" : response.body}',
-    );
-  } else {
-    debugPrint('[API-RESP] <<< $method $url [${response.statusCode}]');
-  }
+  debugPrint('[API-RESP] <<< $method $url [${response.statusCode}]');
 
   // HTTP 状态和业务码分离；传输成功不代表业务已确认落库。
   Map<String, dynamic> failure(String code, String message) => {
     'code': code,
     'http_status': response.statusCode,
     'message': message,
-    'raw_response': response.body,
+    if (response.bodyBytes.length <= 65536) 'raw_response': response.body,
     'data': null,
   };
   if (response.statusCode != 200) {
-    return failure(
-      'http_error',
-      'HTTP ${response.statusCode}: ${response.body}',
-    );
+    return failure('http_error', 'HTTP ${response.statusCode}');
   }
-  if (response.body.trim().isEmpty) {
+  final body = response.body;
+  if (body.trim().isEmpty) {
     return failure('protocol_error', 'HTTP 200: Empty response body');
   }
   Map<String, dynamic> resp;
   try {
-    final value = json.decode(response.body);
+    final value = body.length >= 65536
+        ? await compute(jsonDecode, body)
+        : jsonDecode(body);
     if (value is! Map<String, dynamic> ||
         (value['code'] is! String && value['code'] is! int) ||
         value['code'].toString().isEmpty) {
@@ -131,7 +115,7 @@ Future<Map<String, dynamic>> basicReq(
     }
     resp = value;
   } catch (e) {
-    debugPrint('[API-RESP] JSON decode error: $e');
+    debugPrint('[API-RESP] JSON decode error: ${e.runtimeType}');
     return failure('protocol_error', '响应不是有效 JSON');
   }
 

@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseException;
 
@@ -439,17 +438,13 @@ class CloudSyncService extends ChangeNotifier {
       int batchLimit = 500;
       do {
         await SyncCancellation.checkpoint();
-        final chunk = await CloudOutbox.page(
+        final chunk = await CloudOutbox.mutationPage(
           userDb,
           owner,
           after,
           through,
           limit: batchLimit,
         );
-        final mutations = <Map<String, Object?>>[];
-        for (final entry in chunk) {
-          mutations.add(await CloudOutbox.mutation(userDb, entry));
-        }
         final hasMorePush =
             chunk.isNotEmpty && (chunk.last['seq'] as int) < through;
         final Map<String, dynamic> res;
@@ -462,7 +457,7 @@ class CloudSyncService extends ChangeNotifier {
             body: {
               'protocol': 2,
               'pull_cursor': cursor,
-              'mutations': mutations,
+              'mutations': chunk,
               if (hasMorePush) 'push_only': true,
             },
           );
@@ -665,6 +660,11 @@ class CloudSyncService extends ChangeNotifier {
     await prefs.setInt(_keyLastSyncTime, _lastSyncTime);
   }
 
+  static List<int> _compress(List<int> bytes) => gzip.encode(bytes);
+
+  static Object? _decodeResponse(List<int> bytes) =>
+      jsonDecode(utf8.decode(bytes));
+
   Future<Map<String, dynamic>> _request(
     String path, {
     String method = 'GET',
@@ -674,6 +674,7 @@ class CloudSyncService extends ChangeNotifier {
   }) async {
     final endpoints = [primaryEndpoint, fallbackEndpoint];
     Exception? lastEx;
+    final replayable = method == 'GET' || path == '/api/sync';
 
     for (final base in endpoints) {
       final sw = Stopwatch()..start();
@@ -690,40 +691,26 @@ class CloudSyncService extends ChangeNotifier {
         }
 
         await SyncCancellation.checkpoint();
-        final http.Response res;
-        final client = http.Client();
-        final task = SyncCancellation.current;
-        try {
-          if (method == 'POST') {
-            Object? requestBody;
-            if (body != null) {
-              final rawBytes = utf8.encode(jsonEncode(body));
-              if (rawBytes.length > 16 * 1024) {
-                final compressed = gzip.encode(rawBytes);
-                headers['Content-Encoding'] = 'gzip';
-                requestBody = compressed;
-                debugPrint(
-                  '[cloud-sync] 启用 GZip 压缩: ${rawBytes.length}B -> ${compressed.length}B',
-                );
-              } else {
-                requestBody = rawBytes;
-              }
-            }
-            final pending = client
-                .post(uri, headers: headers, body: requestBody)
-                .timeout(timeout);
-            res = task == null
-                ? await pending
-                : await task.read(pending, client.close);
+        Object? requestBody;
+        if (method == 'POST' && body != null) {
+          final rawBytes = utf8.encode(jsonEncode(body));
+          if (rawBytes.length > 16 * 1024) {
+            requestBody = rawBytes.length >= 65536
+                ? await compute(_compress, rawBytes)
+                : gzip.encode(rawBytes);
+            headers['Content-Encoding'] = 'gzip';
           } else {
-            final pending = client.get(uri, headers: headers).timeout(timeout);
-            res = task == null
-                ? await pending
-                : await task.read(pending, client.close);
+            requestBody = rawBytes;
           }
-        } finally {
-          client.close();
         }
+        await SyncCancellation.checkpoint();
+        // /api/sync 按设备、stream 和序号幂等。其余写操作独立等待确认。
+        final res = await SyncCancellation.withClient(uri, (client) {
+          return (method == 'POST'
+                  ? client.post(uri, headers: headers, body: requestBody)
+                  : client.get(uri, headers: headers))
+              .timeout(timeout);
+        }, replayable: replayable);
 
         sw.stop();
         debugPrint(
@@ -731,23 +718,23 @@ class CloudSyncService extends ChangeNotifier {
         );
 
         if (res.statusCode >= 200 && res.statusCode < 300) {
-          final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+          final decoded = res.bodyBytes.length >= 65536
+              ? await compute(_decodeResponse, res.bodyBytes)
+              : _decodeResponse(res.bodyBytes);
           if (decoded is Map<String, dynamic>) {
             return decoded;
           }
           throw const FormatException('服务端返回的非有效 JSON 格式');
         } else {
           final rawBody = utf8.decode(res.bodyBytes);
-          debugPrint(
-            '[cloud-sync] 服务端响应非 2xx: HTTP ${res.statusCode}, 原始内容: $rawBody',
-          );
+          debugPrint('[cloud-sync] 服务端响应非 2xx: HTTP ${res.statusCode}');
           try {
             final errJson = jsonDecode(rawBody);
-            final msg = errJson['message'] ?? errJson['error'] ?? rawBody;
+            final msg = errJson['message'] ?? errJson['error'] ?? '请求失败';
             throw HttpException('HTTP ${res.statusCode}: $msg');
           } catch (e) {
             if (e is HttpException) rethrow;
-            throw HttpException('请求失败: HTTP ${res.statusCode} ($rawBody)');
+            throw HttpException('请求失败: HTTP ${res.statusCode}');
           }
         }
       } on SyncCancelled {
@@ -757,29 +744,32 @@ class CloudSyncService extends ChangeNotifier {
         // 关键：服务端明确返回了 HTTP 状态码（如 401 鉴权失败、500 服务端报错等）
         // 此时表明主节点网络连通正常，重试备用节点（同一个服务）毫无意义且会导致国内长时间挂起超时
         debugPrint(
-          '[cloud-sync] 服务端响应错误 ($uri, 耗时 ${sw.elapsedMilliseconds}ms): $e',
+          '[cloud-sync] 服务端响应错误 ($uri, 耗时 ${sw.elapsedMilliseconds}ms): ${e.runtimeType}',
         );
         rethrow;
       } on SocketException catch (e) {
         sw.stop();
         lastEx = e;
         debugPrint(
-          '[cloud-sync] 网络连接异常 ($uri, 耗时 ${sw.elapsedMilliseconds}ms): $e',
+          '[cloud-sync] 网络连接异常 ($uri, 耗时 ${sw.elapsedMilliseconds}ms): ${e.runtimeType}',
         );
+        if (!replayable) rethrow;
         continue;
       } on TimeoutException catch (e) {
         sw.stop();
         lastEx = e;
         debugPrint(
-          '[cloud-sync] 请求超时 ($uri, 耗时 ${sw.elapsedMilliseconds}ms): $e',
+          '[cloud-sync] 请求超时 ($uri, 耗时 ${sw.elapsedMilliseconds}ms): ${e.runtimeType}',
         );
+        if (!replayable) rethrow;
         continue;
       } catch (e) {
         sw.stop();
         lastEx = e is Exception ? e : Exception(e.toString());
         debugPrint(
-          '[cloud-sync] 未知异常 ($uri, 耗时 ${sw.elapsedMilliseconds}ms): $e',
+          '[cloud-sync] 未知异常 ($uri, 耗时 ${sw.elapsedMilliseconds}ms): ${e.runtimeType}',
         );
+        if (!replayable) rethrow;
         continue;
       }
     }

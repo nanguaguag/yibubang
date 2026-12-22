@@ -41,6 +41,79 @@ void main() {
         }]),
   );
 
+  test('完整刷新按目录和章节预算续传，发布前移除私有进度', () async {
+    final prev = await getDatabasesPath();
+    await databaseFactory.setDatabasesPath(directory.path);
+    addTearDown(() => databaseFactory.setDatabasesPath(prev));
+    final base = service();
+    var catalog = 0, chapters = 0;
+    final creator = BankCreationService(
+      request: (url, params) {
+        catalog++;
+        return base.request(url, params);
+      },
+      fetchChapter: (entry, id) {
+        chapters++;
+        return base.fetchChapter(entry, id);
+      },
+    );
+    Future<File> run() async {
+      final window = await BankRefreshWindow.open(
+        bankId: 'custom',
+        scope: 'owner-version',
+        chapterLimit: 1,
+        requestLimit: 2,
+      );
+      return creator.build(
+        root: roots.single,
+        bankId: 'custom',
+        name: '期末',
+        version: '1.0.0',
+        directory: window.directory,
+        refresh: window,
+      );
+    }
+
+    for (var i = 0; i < 3; i++) {
+      await expectLater(run(), throwsA(isA<BankRefreshPaused>()));
+    }
+    final file = await run();
+    expect(catalog, 2);
+    expect(chapters, 2);
+    final db = await openDatabase(file.path, readOnly: true);
+    expect(await db.query('IdentityQuestion'), hasLength(2));
+    expect(
+      await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE name='RefreshProgress'",
+      ),
+      isEmpty,
+    );
+    await db.close();
+  });
+
+  test('自建库续传不跨账号，损坏的标记不会沿用旧缓存', () async {
+    final prev = await getDatabasesPath();
+    await databaseFactory.setDatabasesPath(directory.path);
+    addTearDown(() => databaseFactory.setDatabasesPath(prev));
+    Future<BankRefreshWindow> open(String scope) => BankRefreshWindow.open(
+      bankId: 'custom',
+      scope: scope,
+      chapterLimit: 1,
+      requestLimit: 2,
+    );
+    final initial = await open('owner-one');
+    final cache = File(p.join(initial.directory.path, 'entry-0.json'));
+    await cache.writeAsString('[]');
+    await open('owner-one');
+    expect(await cache.exists(), isTrue);
+    await open('owner-two');
+    expect(await cache.exists(), isFalse);
+    await cache.writeAsString('[]');
+    await File(p.join(initial.directory.path, 'scope')).writeAsBytes([255]);
+    await open('owner-two');
+    expect(await cache.exists(), isFalse);
+  });
+
   test('deep identities retain leaf relations and deduplicate shared questions', () async {
     final progress = <BankProgress>[];
     final file = await service().build(root: roots.single, bankId: 'custom', name: '期末', version: '1.0.0', directory: directory, onProgress: progress.add);

@@ -80,6 +80,7 @@ class BankSyncStaging {
     await File(livePath).copy(copying.path);
     final db = await openDatabase(copying.path, singleInstance: false);
     try {
+      await _secureDelete(db);
       await db.transaction((tx) async {
         await tx.execute(
           'CREATE INDEX IF NOT EXISTS idx_delta_chapter ON IdentityQuestion(chapter_id,subject_id,identity_id,question_id)',
@@ -114,6 +115,31 @@ class BankSyncStaging {
         'subject_count=(SELECT COUNT(*) FROM Subject)',
         [version, nowMs ~/ 1000],
       );
+    } finally {
+      await db.close();
+    }
+  }
+
+  static Future<void> _secureDelete(Database db) async {
+    final result = await db.rawQuery('PRAGMA secure_delete=ON');
+    if (result.single.values.first.toString() != '1') {
+      throw StateError('无法安全清理同步日志');
+    }
+  }
+
+  /// 只清理待发布的临时副本，原暂存库保留完整的崩溃恢复日志。
+  static Future<void> cleanInstallCopy(String stagingPath) async {
+    if (!stagingPath.endsWith('.sqlite.staging')) {
+      throw ArgumentError.value(stagingPath, 'stagingPath');
+    }
+    final db = await openDatabase(stagingPath, singleInstance: false);
+    try {
+      // 清零被释放的日志页，避免在发布文件中留下账号和斩题 ID。
+      await _secureDelete(db);
+      await db.transaction((tx) async {
+        await tx.execute('DROP TABLE YkbDeltaChapter');
+        await tx.execute('DROP TABLE YkbDeltaMeta');
+      });
     } finally {
       await db.close();
     }

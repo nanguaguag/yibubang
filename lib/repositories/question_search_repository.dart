@@ -143,51 +143,60 @@ class QuestionSearchRepository {
   /// 返回参与搜索的题库：已安装且启用、且非旧合并题库。
   Future<List<QuestionBank>> listSearchBanks() async {
     final banks = await QuestionBankRepository().listBanks();
+    _bankCache = {for (final bank in banks) bank.bankId: bank};
     return banks
-        .where((bank) =>
-            bank.isInstalled &&
-            bank.enabled &&
-            bank.bankId != 'legacy_combined')
+        .where(
+          (bank) =>
+              bank.isInstalled &&
+              bank.enabled &&
+              bank.bankId != 'legacy_combined',
+        )
         .toList();
   }
 
-  /// 按关键词搜索题库，返回每个题库在给定偏移之后的一批（pageSize 条）。
-  /// [offsets]：bankId -> 该库已加载条数；返回的 Map 只包含本次查到结果的题库。
+  /// 按关键词搜索题库，返回每个题库在给定题号之后的一批（pageSize 条）。
+  /// [afterIds]：bankId -> 上一页末题 ID；返回的 Map 只包含本次查到结果的题库。
   /// 若某个题库返回的条数 < pageSize，说明该库已加载完。
   Future<Map<String, List<QuestionSearchResult>>> loadPage(
     String keyword,
-    Map<String, int> offsets,
-  ) async {
+    Map<String, String?> afterIds, {
+    bool Function()? isCurrent,
+  }) async {
     final term = keyword.trim();
     final pattern = '%$term%';
     final manager = QuestionBankDatabaseManager();
-    final banks = offsets.keys.toList();
+    final banks = afterIds.keys.toList();
 
     final page = <String, List<QuestionSearchResult>>{};
     final allResults = <QuestionSearchResult>[];
     for (final bankId in banks) {
+      if (isCurrent?.call() == false) return {};
+      final last = afterIds[bankId];
       try {
         final db = await manager.openBank(bankId);
-        final rows = await db.rawQuery('''
+        final rows = await db.rawQuery(
+          '''
           SELECT id, public_title, title, type, type_str, option, restore,
                  explain, chapter_parent_id, year
             FROM Question
-           WHERE title LIKE ?
+           WHERE ${last == null ? '' : 'id > ? AND'} (title LIKE ?
               OR public_title LIKE ?
               OR option LIKE ?
               OR restore LIKE ?
-              OR explain LIKE ?
+              OR explain LIKE ?)
            ORDER BY id
-           LIMIT ? OFFSET ?
-        ''', [
-          pattern,
-          pattern,
-          pattern,
-          pattern,
-          pattern,
-          pageSize,
-          offsets[bankId] ?? 0,
-        ]);
+           LIMIT ?
+        ''',
+          [
+            if (last != null) last,
+            pattern,
+            pattern,
+            pattern,
+            pattern,
+            pattern,
+            pageSize,
+          ],
+        );
 
         if (rows.isEmpty) continue;
 
@@ -235,12 +244,13 @@ class QuestionSearchRepository {
     if (allResults.isNotEmpty) {
       final userDb = await UserDBHelper().database;
       final ids = allResults.map((r) => r.questionId).toList();
-      final placeholders = List.filled(ids.length, '?').join(',');
-      final rows = await userDb.query(
-        'Question',
+      if (isCurrent?.call() == false) return {};
+      final rows = await ChunkedQueryExecutor.queryIn(
+        db: userDb,
+        table: 'Question',
+        column: 'id',
+        values: ids,
         columns: ['id', 'collection'],
-        where: 'id IN ($placeholders)',
-        whereArgs: ids,
       );
       final collectionMap = <String, bool>{
         for (final row in rows)
@@ -254,15 +264,7 @@ class QuestionSearchRepository {
   }
 
   // 已初始化题库的缓存，供 loadPage 获取题库名称。
-  static Map<String, QuestionBank> _bankCache = <String, QuestionBank>{};
-
-  /// 供页面在首次搜索时初始化题库名称缓存。
-  Future<void> warmBankCache() async {
-    final banks = await listSearchBanks();
-    _bankCache = {
-      for (final bank in banks) bank.bankId: bank,
-    };
-  }
+  Map<String, QuestionBank> _bankCache = <String, QuestionBank>{};
 
   /// 切换某道题的收藏状态，返回最新值。
   Future<bool> setCollection(String questionId, bool value) async {

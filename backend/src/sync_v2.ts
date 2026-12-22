@@ -122,7 +122,7 @@ async function ensureNotesSchema(db: D1Database): Promise<void> {
   ensuredDbs.add(db);
 }
 
-// 严格遵守 Cloudflare D1 单条 SQL 最多 100 个绑定参数的限制，并采用多行合并批量 SQL 将 500 条同步耗时从 >40s 降至 <1s。
+// 每条 SQL 最多 100 个绑定参数。保持输入顺序，按完整事件拆分事务。
 // 离线设备之间无法推断真实作答先后；保留事件历史供冲突恢复，投影按入库顺序。
 export async function pushMutations(db: D1Database, user: string, device: string, input: unknown, now: number): Promise<number[]> {
   if (!Array.isArray(input) || input.length > 500) throw new Error('Invalid mutation batch');
@@ -160,7 +160,8 @@ export async function pushMutations(db: D1Database, user: string, device: string
 
   // 1. 并发批量查重 (每条 SQL 最多 1 + 45*2 = 91 参数 <= 100)
   const DEDUP_CHUNK = 45;
-  const dedupPromises: Promise<D1Result<{ stream: string; client_seq: number; kind: string; entity_id: string; payload: string }>>[] = [];
+  type Seen = {user_id: string; applied: number; stream: string; client_seq: number; kind: string; entity_id: string; payload: string};
+  const dedupPromises: Promise<D1Result<Seen>>[] = [];
   for (let i = 0; i < typedInput.length; i += DEDUP_CHUNK) {
     const chunk = typedInput.slice(i, i + DEDUP_CHUNK);
     const conditions = chunk.map(() => '(stream=? AND client_seq=?)').join(' OR ');
@@ -170,38 +171,45 @@ export async function pushMutations(db: D1Database, user: string, device: string
     }
     dedupPromises.push(
       db.prepare(
-        `SELECT stream, client_seq, kind, entity_id, payload FROM sync_mutations WHERE device_id=? AND (${conditions})`
-      ).bind(...params).all<{ stream: string; client_seq: number; kind: string; entity_id: string; payload: string }>()
+        `SELECT user_id, applied, stream, client_seq, kind, entity_id, payload FROM sync_mutations WHERE device_id=? AND (${conditions})`
+      ).bind(...params).all<Seen>()
     );
   }
   const dedupResults = await Promise.all(dedupPromises);
-  const seenMap = new Map<string, { kind: string; entity_id: string; payload: string }>();
+  const seenMap = new Map<string, Seen>();
   for (const res of dedupResults) {
     for (const row of res.results) {
       seenMap.set(`${row.stream}:${row.client_seq}`, row);
     }
   }
 
-  const accepted: number[] = [];
+  const identities = new Set<string>();
   const freshMutations: { mutation: MutationInput; encoded: string }[] = [];
 
   for (const mutation of typedInput) {
     const encoded = JSON.stringify(mutation.payload);
-    const seen = seenMap.get(`${mutation.stream}:${mutation.seq}`);
+    const key = `${mutation.stream}:${mutation.seq}`;
+    if (identities.has(key)) throw new Error('Duplicate mutation identity');
+    identities.add(key);
+    const seen = seenMap.get(key);
     if (seen) {
       if (seen.kind !== mutation.kind || seen.entity_id !== mutation.id || seen.payload !== encoded) {
         throw new Error('Mutation identity reused with different content');
       }
-      accepted.push(mutation.seq);
+      if (seen.user_id !== user || seen.applied !== 1) throw new Error('Unconfirmed mutation');
     } else {
       freshMutations.push({ mutation, encoded });
     }
   }
 
-  if (freshMutations.length === 0) {
-    return accepted;
-  }
+  if (freshMutations.length) await commitEvents(db, user, device, freshMutations, now);
+  return typedInput.map(m => m.seq);
+}
 
+async function commitEvents(
+  db: D1Database, user: string, device: string,
+  freshMutations: { mutation: MutationInput; encoded: string }[], now: number,
+): Promise<void> {
   const statements: D1PreparedStatement[] = [];
 
   // 2. 多行批量插入 sync_mutations (每条 7 个参数，12 条一组 = 84 参数 <= 100)
@@ -215,7 +223,7 @@ export async function pushMutations(db: D1Database, user: string, device: string
     }
     statements.push(
       db.prepare(
-        `INSERT OR IGNORE INTO sync_mutations(user_id,device_id,stream,client_seq,kind,entity_id,payload,applied) VALUES ${placeholders}`
+        `INSERT INTO sync_mutations(user_id,device_id,stream,client_seq,kind,entity_id,payload,applied) VALUES ${placeholders}`
       ).bind(...params)
     );
   }
@@ -554,16 +562,16 @@ export async function pushMutations(db: D1Database, user: string, device: string
     }
   }
 
-  // 4. 分片执行 db.batch (500 条题目的 statements 总共只有 ~95 条，单次 batch 原子提交)
-  const MAX_BATCH_STATEMENTS = 200;
-  for (let i = 0; i < statements.length; i += MAX_BATCH_STATEMENTS) {
-    await db.batch(statements.slice(i, i + MAX_BATCH_STATEMENTS));
+  // 同一事务内写事件、投影和触发器产生的游标。查重后如有并发写入，
+  // 唯一约束使整个分片回滚，重试时再查重，避免旧请求覆盖较新的结果。
+  if (statements.length <= 200) {
+    await db.batch(statements);
+    return;
   }
-
-  for (const { mutation } of freshMutations) {
-    accepted.push(mutation.seq);
-  }
-  return accepted;
+  const mid = Math.floor(freshMutations.length / 2);
+  if (!mid) throw new Error('Mutation exceeds transaction budget');
+  await commitEvents(db, user, device, freshMutations.slice(0, mid), now);
+  await commitEvents(db, user, device, freshMutations.slice(mid), now);
 }
 
 export async function pullChanges(db: D1Database, user: string, cursor: number, through?: number) {
@@ -572,38 +580,40 @@ export async function pullChanges(db: D1Database, user: string, cursor: number, 
   await ensureNotesSchema(db);
   const maximum = await db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM sync_changes WHERE user_id=?').bind(user).first<{seq: number}>();
   const high = through ?? maximum!.seq;
-  const rows = await db.prepare('SELECT seq FROM sync_changes WHERE user_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT 501').bind(user,cursor,high).all<{seq:number}>();
+  const rows = await db.prepare('SELECT seq,kind FROM sync_changes WHERE user_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT 501').bind(user,cursor,high).all<{seq:number;kind:string}>();
   const page = rows.results.slice(0,500);
   const next = page.length ? page[page.length-1].seq : high;
-  const activities = await db.prepare(`SELECT DISTINCT a.id,a.timestamp,a.bank_id,a.question_id,a.identity_id,a.subject_id,a.chapter_id,a.is_right,a.duration,a.title,a.description
+  // 空页和稀疏页不必逐个访问没有变更的实体表。
+  const kinds = new Set(page.map(row => row.kind));
+  const activities = !kinds.has('activity') ? {results: []} : await db.prepare(`SELECT DISTINCT a.id,a.timestamp,a.bank_id,a.question_id,a.identity_id,a.subject_id,a.chapter_id,a.is_right,a.duration,a.title,a.description
     FROM sync_changes c JOIN sync_activities a ON a.user_id=c.user_id AND a.id=c.entity_id
     WHERE c.user_id=? AND c.kind='activity' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all();
-  const questions = await db.prepare(`SELECT DISTINCT q.question_id AS id,q.chapter_id,q.chapter_parent_id,q.cut_question,q.user_answer,q.status,q.collection,q.updated_at
+  const questions = !kinds.has('question') ? {results: []} : await db.prepare(`SELECT DISTINCT q.question_id AS id,q.chapter_id,q.chapter_parent_id,q.cut_question,q.user_answer,q.status,q.collection,q.updated_at
     FROM sync_changes c JOIN sync_questions q ON q.user_id=c.user_id AND q.question_id=c.entity_id
     WHERE c.user_id=? AND c.kind='question' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all();
-  const deleted = await db.prepare(`SELECT DISTINCT d.id FROM sync_changes c JOIN sync_deleted_activities d ON d.user_id=c.user_id AND d.id=c.entity_id WHERE c.user_id=? AND c.kind='activity_delete' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<{id:string}>();
-  const flashcards = await db.prepare(`SELECT DISTINCT f.id, f.title, f.front, f.back, f.question_id, f.tags, f.created_at, f.updated_at
+  const deleted = !kinds.has('activity_delete') ? {results: []} : await db.prepare(`SELECT DISTINCT d.id FROM sync_changes c JOIN sync_deleted_activities d ON d.user_id=c.user_id AND d.id=c.entity_id WHERE c.user_id=? AND c.kind='activity_delete' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<{id:string}>();
+  const flashcards = !kinds.has('flashcard') ? {results: []} : await db.prepare(`SELECT DISTINCT f.id, f.title, f.front, f.back, f.question_id, f.tags, f.created_at, f.updated_at
     FROM sync_changes c JOIN sync_flashcards f ON f.user_id=c.user_id AND f.id=c.entity_id
     WHERE c.user_id=? AND c.kind='flashcard' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all();
-  const deletedFlashcards = await db.prepare(`SELECT DISTINCT d.id FROM sync_changes c JOIN sync_deleted_flashcards d ON d.user_id=c.user_id AND d.id=c.entity_id WHERE c.user_id=? AND c.kind='flashcard_delete' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<{id:string}>();
-  const spacedItems = await db.prepare(`SELECT DISTINCT s.item_id, s.item_type, s.plan_id, s.state, s.reps, s.lapses, s.interval, s.ease_factor, s.due_date, s.last_review_at, s.last_rating, s.extra
+  const deletedFlashcards = !kinds.has('flashcard_delete') ? {results: []} : await db.prepare(`SELECT DISTINCT d.id FROM sync_changes c JOIN sync_deleted_flashcards d ON d.user_id=c.user_id AND d.id=c.entity_id WHERE c.user_id=? AND c.kind='flashcard_delete' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<{id:string}>();
+  const spacedItems = !kinds.has('spaced_item') ? {results: []} : await db.prepare(`SELECT DISTINCT s.item_id, s.item_type, s.plan_id, s.state, s.reps, s.lapses, s.interval, s.ease_factor, s.due_date, s.last_review_at, s.last_rating, s.extra
     FROM sync_changes c JOIN sync_spaced_items s ON s.user_id=c.user_id AND s.item_id=c.entity_id
     WHERE c.user_id=? AND c.kind='spaced_item' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<Record<string, unknown>>();
   const normalizedSpacedItems = spacedItems.results.map(item => ({
     ...item,
     item_type: normalizeSpacedItemType(item.item_type),
   }));
-  const reviewPlans = await db.prepare(`SELECT DISTINCT p.id, p.name, p.target_type, p.bank_id, p.identity_id, p.subject_id, p.source_types, p.covered_subjects, p.daily_new_target, p.daily_review_limit, p.is_active, p.created_at, p.updated_at
+  const reviewPlans = !kinds.has('review_plan') ? {results: []} : await db.prepare(`SELECT DISTINCT p.id, p.name, p.target_type, p.bank_id, p.identity_id, p.subject_id, p.source_types, p.covered_subjects, p.daily_new_target, p.daily_review_limit, p.is_active, p.created_at, p.updated_at
     FROM sync_changes c JOIN sync_review_plans p ON p.user_id=c.user_id AND p.id=c.entity_id
     WHERE c.user_id=? AND c.kind='review_plan' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all();
-  const notes = await db.prepare(`SELECT DISTINCT n.id, n.remote_id, n.question_id, n.content, n.imgs, n.timestamp, n.updated_at
+  const notes = !kinds.has('note') ? {results: []} : await db.prepare(`SELECT DISTINCT n.id, n.remote_id, n.question_id, n.content, n.imgs, n.timestamp, n.updated_at
     FROM sync_changes c JOIN sync_notes n ON n.user_id=c.user_id AND n.id=c.entity_id
     WHERE c.user_id=? AND c.kind='note' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all();
-  const deletedNotes = await db.prepare(`SELECT DISTINCT d.id FROM sync_changes c JOIN sync_deleted_notes d ON d.user_id=c.user_id AND d.id=c.entity_id WHERE c.user_id=? AND c.kind='note_delete' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<{id:string}>();
-  const savedComments = await db.prepare(`SELECT DISTINCT sc.id, sc.comment_id, sc.question_id, sc.category, sc.author_user_id AS user_id, sc.nickname, sc.avatar, sc.school, sc.content, sc.praise_num, sc.oppose_num, sc.replies, sc.floor_num, sc.ctime, sc.img_watermark, sc.reply_json, sc.timestamp, sc.updated_at
+  const deletedNotes = !kinds.has('note_delete') ? {results: []} : await db.prepare(`SELECT DISTINCT d.id FROM sync_changes c JOIN sync_deleted_notes d ON d.user_id=c.user_id AND d.id=c.entity_id WHERE c.user_id=? AND c.kind='note_delete' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<{id:string}>();
+  const savedComments = !kinds.has('saved_comment') ? {results: []} : await db.prepare(`SELECT DISTINCT sc.id, sc.comment_id, sc.question_id, sc.category, sc.author_user_id AS user_id, sc.nickname, sc.avatar, sc.school, sc.content, sc.praise_num, sc.oppose_num, sc.replies, sc.floor_num, sc.ctime, sc.img_watermark, sc.reply_json, sc.timestamp, sc.updated_at
     FROM sync_changes c JOIN sync_saved_comments sc ON sc.user_id=c.user_id AND sc.id=c.entity_id
     WHERE c.user_id=? AND c.kind='saved_comment' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all();
-  const deletedSavedComments = await db.prepare(`SELECT DISTINCT d.id FROM sync_changes c JOIN sync_deleted_saved_comments d ON d.user_id=c.user_id AND d.id=c.entity_id WHERE c.user_id=? AND c.kind='saved_comment_delete' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<{id:string}>();
+  const deletedSavedComments = !kinds.has('saved_comment_delete') ? {results: []} : await db.prepare(`SELECT DISTINCT d.id FROM sync_changes c JOIN sync_deleted_saved_comments d ON d.user_id=c.user_id AND d.id=c.entity_id WHERE c.user_id=? AND c.kind='saved_comment_delete' AND c.seq>? AND c.seq<=? ORDER BY c.seq`).bind(user,cursor,next).all<{id:string}>();
 
   return {
     pull_deleted_activities: deleted.results.map(d=>d.id),

@@ -714,7 +714,7 @@ class YkbSyncService {
       throw StateError('不支持的同步任务类型: ${item.type}');
     }
 
-    debugPrint('[YkbSyncService] ${item.type} 同步响应: $resp');
+    debugPrint('[YkbSyncService] ${item.type} 业务码: ${resp['code']}');
     responseCode = resp['code']?.toString() ?? 'protocol_error';
     final rawResp = const JsonEncoder.withIndent('  ').convert(resp);
     SyncResponseCache.instance.record(
@@ -786,8 +786,8 @@ class YkbSyncService {
     await db.update(
       'YkbSyncQueue',
       values,
-      where: 'id = ?',
-      whereArgs: [item.id],
+      where: "id=? AND created_at=? AND queue_state='sending'",
+      whereArgs: [item.id, item.createdAt],
     );
   }
 }

@@ -348,7 +348,7 @@ class CloudOutbox {
           as int;
 
   static Future<List<Map<String, Object?>>> page(
-    Database db,
+    DatabaseExecutor db,
     String owner,
     int after,
     int through, {
@@ -361,78 +361,85 @@ class CloudOutbox {
     limit: limit,
   );
 
+  // 选页、读取 stream 与实体来自同一快照。网络等待不占用事务。
+  static Future<List<Map<String, Object?>>> mutationPage(
+    Database db,
+    String owner,
+    int after,
+    int through, {
+    int limit = 500,
+  }) => db.transaction((tx) async {
+    final rows = await page(tx, owner, after, through, limit: limit);
+    return _mutations(tx, rows);
+  });
+
   static Future<Map<String, Object?>> mutation(
     DatabaseExecutor db,
     Map<String, Object?> row,
+  ) async => (await _mutations(db, [row])).single;
+
+  static const _entities = {
+    'activity': ('Activities', 'id'),
+    'note': ('Notes', 'id'),
+    'saved_comment': ('SavedComments', 'id'),
+    'flashcard': ('CustomFlashcards', 'id'),
+    'spaced_item': ('SpacedReviewItem', 'item_id'),
+    'review_plan': ('ReviewPlans', 'id'),
+  };
+
+  static Future<List<Map<String, Object?>>> _mutations(
+    DatabaseExecutor db,
+    List<Map<String, Object?>> rows,
   ) async {
-    final payload = <String, Object?>{};
-    if (row['kind'] == 'question') {
-      final mask = row['mask'] as int;
-      for (final field in fields.entries) {
-        if (mask & field.value != 0) payload[field.key] = row[field.key];
-      }
-      payload['updated_at'] = row['updated_at'];
-    } else if (row['kind'] == 'activity_delete' ||
-        row['kind'] == 'flashcard_delete' ||
-        row['kind'] == 'note_delete' ||
-        row['kind'] == 'saved_comment_delete') {
-      // 不可变实体ID的删除意图无需读取已删除实体。
-    } else if (row['kind'] == 'note') {
-      final rows = await db.query(
-        'Notes',
-        where: 'id=?',
-        whereArgs: [row['entity_id']],
-      );
-      if (rows.isNotEmpty) payload.addAll(rows.single);
-    } else if (row['kind'] == 'saved_comment') {
-      final rows = await db.query(
-        'SavedComments',
-        where: 'id=?',
-        whereArgs: [row['entity_id']],
-      );
-      if (rows.isNotEmpty) payload.addAll(rows.single);
-    } else if (row['kind'] == 'flashcard') {
-      final rows = await db.query(
-        'CustomFlashcards',
-        where: 'id=?',
-        whereArgs: [row['entity_id']],
-      );
-      if (rows.isNotEmpty) payload.addAll(rows.single);
-    } else if (row['kind'] == 'spaced_item') {
-      final rows = await db.query(
-        'SpacedReviewItem',
-        where: 'item_id=?',
-        whereArgs: [row['entity_id']],
-      );
-      if (rows.isNotEmpty) payload.addAll(rows.single);
-    } else if (row['kind'] == 'review_plan') {
-      final rows = await db.query(
-        'ReviewPlans',
-        where: 'id=?',
-        whereArgs: [row['entity_id']],
-      );
-      if (rows.isNotEmpty) payload.addAll(rows.single);
-    } else {
-      final rows = await db.query(
-        'Activities',
-        where: 'id=?',
-        whereArgs: [row['entity_id']],
-      );
-      if (rows.isEmpty) throw StateError('待同步流水缺失: ${row['entity_id']}');
-      payload.addAll(rows.single);
-    }
+    if (rows.isEmpty) return [];
     final context = await db.query(
       'CloudSyncContext',
       columns: ['stream'],
       where: 'id=1',
     );
-    return {
-      'stream': context.single['stream'],
-      'seq': row['seq'],
-      'kind': row['kind'],
-      'id': row['entity_id'],
-      'payload': payload,
-    };
+    final entities = <(String, Object?), Map<String, Object?>>{};
+    for (final entry in _entities.entries) {
+      final (table, key) = entry.value;
+      final ids = rows
+          .where((row) => row['kind'] == entry.key)
+          .map((row) => row['entity_id'])
+          .toSet()
+          .toList();
+      for (var i = 0; i < ids.length; i += 400) {
+        final batch = ids.skip(i).take(400).toList();
+        final values = await db.query(
+          table,
+          where: "$key IN (${List.filled(batch.length, '?').join(',')})",
+          whereArgs: batch,
+        );
+        for (final value in values) {
+          entities[(entry.key, value[key])] = value;
+        }
+      }
+    }
+    return rows.map((row) {
+      final kind = row['kind'] as String;
+      final payload = <String, Object?>{};
+      if (kind == 'question') {
+        final mask = row['mask'] as int;
+        for (final field in fields.entries) {
+          if (mask & field.value != 0) payload[field.key] = row[field.key];
+        }
+        payload['updated_at'] = row['updated_at'];
+      } else if (!kind.endsWith('_delete')) {
+        // 不可变实体ID的删除意图无需读取已删除实体。
+        final value = entities[(kind, row['entity_id'])];
+        if (value == null) throw StateError('待同步实体缺失: $kind');
+        payload.addAll(value);
+      }
+      return <String, Object?>{
+        'stream': context.single['stream'],
+        'seq': row['seq'],
+        'kind': kind,
+        'id': row['entity_id'],
+        'payload': payload,
+      };
+    }).toList();
   }
 
   static Future<void> acknowledge(
@@ -441,15 +448,16 @@ class CloudOutbox {
     List<int> sent,
     List<dynamic> accepted,
   ) async {
-    final confirmed = accepted.whereType<num>().map((n) => n.toInt()).toSet();
+    final confirmed = accepted.whereType<int>().toSet();
     if (!sent.every(confirmed.contains)) {
       throw const FormatException('云端未完整确认上传变更');
     }
-    for (final seq in sent) {
+    for (var i = 0; i < sent.length; i += 400) {
+      final ids = sent.skip(i).take(400).toList();
       await db.delete(
         'CloudOutbox',
-        where: 'owner=? AND seq=?',
-        whereArgs: [owner, seq],
+        where: "owner=? AND seq IN (${List.filled(ids.length, '?').join(',')})",
+        whereArgs: [owner, ...ids],
       );
     }
   }
@@ -551,18 +559,21 @@ class CloudOutbox {
         );
         await tx.delete('Activities', where: 'id=?', whereArgs: [id]);
       }
-      for (final value in data['pull_activities'] as List) {
-        await tx.insert(
-          'Activities',
-          ReviewEvents.normalizeActivity(
-            Map<String, dynamic>.from(value as Map),
-          ),
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+      final activities = data['pull_activities'] as List;
+      if (activities.isNotEmpty) {
+        final batch = tx.batch();
+        for (final value in activities) {
+          batch.insert(
+            'Activities',
+            ReviewEvents.normalizeActivity(
+              Map<String, dynamic>.from(value as Map),
+            ),
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+        }
+        await batch.apply(noResult: true);
       }
-      for (final value in data['pull_questions'] as List) {
-        await mergeQuestion(tx, Map<String, dynamic>.from(value as Map));
-      }
+      await _mergeQuestions(tx, data['pull_questions'] as List);
       for (final id in (data['pull_deleted_flashcards'] as List? ?? const [])) {
         if (id is! String || id.isEmpty) continue;
         await tx.insert('CloudDeletedFlashcards', {
@@ -575,10 +586,19 @@ class CloudOutbox {
         );
         await tx.delete('CustomFlashcards', where: 'id=?', whereArgs: [id]);
       }
+      // ACK 只移除了已发序号。保护同账号在等待响应或恢复分页期间的新编辑。
+      Future<bool> pending(String kind, String id) async => (await tx.query(
+        'CloudOutbox',
+        columns: ['seq'],
+        where: 'kind=? AND entity_id=? AND owner=?',
+        whereArgs: [kind, id, owner],
+        limit: 1,
+      )).isNotEmpty;
       for (final value in (data['pull_flashcards'] as List? ?? const [])) {
         final fc = Map<String, dynamic>.from(value as Map);
         final id = fc['id']?.toString();
         if (id == null || id.isEmpty) continue;
+        if (await pending('flashcard', id)) continue;
         final sanitized = await _filterToTableColumns(
           tx,
           'CustomFlashcards',
@@ -595,6 +615,7 @@ class CloudOutbox {
         final item = Map<String, dynamic>.from(value as Map);
         final itemId = item['item_id']?.toString();
         if (itemId == null || itemId.isEmpty) continue;
+        if (await pending('spaced_item', itemId)) continue;
         var itemType = _normalizeSpacedItemType(item['item_type']);
         // 自愈历史上旧后端把 'flashcard' 强转成 0 导致的 item_type 错乱
         if (itemType == 'question') {
@@ -626,6 +647,7 @@ class CloudOutbox {
         final plan = Map<String, dynamic>.from(value as Map);
         final planId = plan['id']?.toString();
         if (planId == null || planId.isEmpty) continue;
+        if (await pending('review_plan', planId)) continue;
         final sanitized = await _filterToTableColumns(
           tx,
           'ReviewPlans',
@@ -809,9 +831,11 @@ class CloudOutbox {
       where: 'owner=?',
       whereArgs: [owner],
     );
+    const byteLimit = 128 * 1024;
+    final encoded = saved.isEmpty ? jsonEncode(data) : null;
     if (entries.length <= 100 &&
-        saved.isEmpty &&
-        jsonEncode(data).length * 2 <= 128 * 1024) {
+        encoded != null &&
+        encoded.length * 2 <= byteLimit) {
       await SyncCancellation.checkpoint();
       await mergePage(db, owner, data, previous);
       onChunkCommitted?.call();
@@ -821,19 +845,21 @@ class CloudOutbox {
       await db.insert('CloudPullPage', {
         'owner': owner,
         'previous': previous,
-        'payload': jsonEncode(data),
+        'payload': encoded,
         'position': 0,
       });
     }
     var position = saved.isEmpty ? 0 : saved.single['position'] as int;
+    var rowLimit = 100;
     while (position < entries.length) {
       await SyncCancellation.checkpoint();
       var end = position;
       var bytes = 0;
-      while (end < entries.length &&
-          end - position < 100 &&
-          bytes < 128 * 1024) {
-        bytes += jsonEncode(entries[end].value).length * 2;
+      while (end < entries.length && end - position < rowLimit) {
+        final size = jsonEncode(entries[end].value).length * 2;
+        // 一条超大记录仍需单独提交，保证游标前进。
+        if (end > position && bytes + size > byteLimit) break;
+        bytes += size;
         end++;
       }
       final last = end == entries.length;
@@ -847,6 +873,7 @@ class CloudOutbox {
         (chunk[entry.field] as List).add(entry.value);
       }
       final nextPosition = end;
+      final elapsed = Stopwatch()..start();
       await mergePage(
         db,
         owner,
@@ -869,38 +896,57 @@ class CloudOutbox {
           }
         },
       );
+      // 队列等待也计入耗时，繁忙时缩小后续事务，空闲时缓慢恢复。
+      if (elapsed.elapsedMilliseconds > 48) {
+        rowLimit = (rowLimit ~/ 2).clamp(8, 100);
+      } else if (elapsed.elapsedMilliseconds < 16) {
+        rowLimit = (rowLimit + 8).clamp(8, 100);
+      }
       onChunkCommitted?.call();
       position = end;
       await Future<void>.delayed(Duration.zero);
     }
   }
 
-  static Future<void> mergeQuestion(
-    DatabaseExecutor tx,
-    Map<String, dynamic> question,
-  ) async {
-    final id = question['id']?.toString();
-    if (id == null || id.isEmpty) throw const FormatException('云端题目缺少 id');
-    await tx.rawInsert('INSERT OR IGNORE INTO Question(id) VALUES (?)', [id]);
-    final pending = await tx.query(
-      'CloudOutbox',
-      columns: ['mask'],
-      where: "kind='question' AND entity_id=?",
-      whereArgs: [id],
-    );
-    var mask = 0;
-    for (final row in pending) {
-      mask |= row['mask'] as int;
+  // 同一事务内一次读取待发字段，保留全局 question_id 及逐条触发器语义。
+  static Future<void> _mergeQuestions(Transaction tx, List questions) async {
+    if (questions.isEmpty) return;
+    final ids = <String>[];
+    for (final question in questions) {
+      final id = question['id']?.toString();
+      if (id == null || id.isEmpty) throw const FormatException('云端题目缺少 id');
+      ids.add(id);
     }
-    final patch = <String, Object?>{};
-    for (final field in fields.entries) {
-      if (mask & field.value == 0 && question.containsKey(field.key)) {
-        patch[field.key] = question[field.key];
+    final masks = <String, int>{};
+    for (var i = 0; i < ids.length; i += 400) {
+      final chunk = ids.skip(i).take(400).toList();
+      final pending = await tx.query(
+        'CloudOutbox',
+        columns: ['entity_id', 'mask'],
+        where:
+            "kind='question' AND entity_id IN (${List.filled(chunk.length, '?').join(',')})",
+        whereArgs: chunk,
+      );
+      for (final row in pending) {
+        final id = row['entity_id'] as String;
+        masks[id] = (masks[id] ?? 0) | (row['mask'] as int);
       }
     }
-    if (mask == 0) patch['updated_at'] = question['updated_at'] ?? 0;
-    if (patch.isNotEmpty) {
-      await tx.update('Question', patch, where: 'id=?', whereArgs: [id]);
+    final batch = tx.batch();
+    for (final (index, id) in ids.indexed) {
+      final question = questions[index] as Map;
+      final mask = masks[id] ?? 0;
+      batch.rawInsert('INSERT OR IGNORE INTO Question(id) VALUES (?)', [id]);
+      final patch = <String, Object?>{
+        for (final field in fields.entries)
+          if (mask & field.value == 0 && question.containsKey(field.key))
+            field.key: question[field.key],
+        if (mask == 0) 'updated_at': question['updated_at'] ?? 0,
+      };
+      if (patch.isNotEmpty) {
+        batch.update('Question', patch, where: 'id=?', whereArgs: [id]);
+      }
     }
+    await batch.apply(noResult: true);
   }
 }

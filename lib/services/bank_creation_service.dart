@@ -1,16 +1,19 @@
-import 'sync_cancellation.dart';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../common/request.dart';
+import '../db/question_bank_manager.dart';
 import '../models/bank_progress.dart';
 import '../models/bank_creation_report.dart';
 import '../models/question_bank.dart';
 import '../repositories/question_bank_repository.dart';
 import 'question_bank_file_service.dart';
+import 'sync_cancellation.dart';
 import 'ykb_bank_sync_service.dart';
 
 typedef BankApiRequest =
@@ -50,10 +53,69 @@ class BankIdentityNode {
     return null;
   }
 
+  // 仅包含构建所用的字段，忽略登录状态、作答计数等随请求变化的属性。
+  List<Object?> get refreshIdentity => [
+    id,
+    name,
+    data['category'],
+    data['app_id'],
+    data['module_type'],
+    data['am_pm'],
+    for (final child in children) child.refreshIdentity,
+  ];
+
   List<BankIdentityNode> selectedRoots(Set<String> selected) {
     if (selected.contains(id)) return [this];
     return children.expand((n) => n.selectedRoots(selected)).toList();
   }
+}
+
+/// 自动完整刷新只保留自己创建的私有目录。目录缓存不含请求参数和账户凭据。
+class BankRefreshWindow {
+  final Directory directory;
+  final int chapterLimit;
+  final int requestLimit;
+  int requests = 1; // 本轮身份树
+  int completed = 0;
+
+  BankRefreshWindow._(this.directory, this.chapterLimit, this.requestLimit);
+
+  static Future<BankRefreshWindow> open({
+    required String bankId,
+    required String scope,
+    required int chapterLimit,
+    required int requestLimit,
+  }) async {
+    final key = sha256.convert(utf8.encode(bankId)).toString();
+    final dir = Directory(
+      p.join(await getDatabasesPath(), 'refresh-cache', key),
+    );
+    final marker = File(p.join(dir.path, 'scope'));
+    final fingerprint = sha256.convert(utf8.encode(scope)).toString();
+    if (await marker.exists() &&
+        await marker.length() == fingerprint.length &&
+        DateTime.now().difference(await marker.lastModified()) <
+            const Duration(days: 1) &&
+        latin1.decode(await marker.readAsBytes()) == fingerprint) {
+      return BankRefreshWindow._(dir, chapterLimit, requestLimit);
+    }
+    if (await dir.exists()) await dir.delete(recursive: true);
+    await dir.create(recursive: true);
+    await marker.writeAsString(fingerprint, flush: true);
+    return BankRefreshWindow._(dir, chapterLimit, requestLimit);
+  }
+
+  void beforeRequest({int remaining = 0}) {
+    if (requests >= requestLimit || completed >= chapterLimit) {
+      throw BankRefreshPaused(remaining);
+    }
+    requests++;
+  }
+}
+
+class BankRefreshPaused implements Exception {
+  final int remaining;
+  const BankRefreshPaused(this.remaining);
 }
 
 class BankCreationService {
@@ -96,8 +158,13 @@ class BankCreationService {
     SyncPacing pacing = const SyncPacing(),
     BankCreationErrorHandler? onError,
     BankCreationReport? report,
+    BankRefreshWindow? refresh,
   }) async {
     final run = report ?? BankCreationReport();
+    if (refresh != null &&
+        (directory.path != refresh.directory.path || onError != null)) {
+      throw ArgumentError('自动续传只允许在专属缓存目录内完整构建');
+    }
     if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(bankId)) {
       throw const FormatException('题库标识无效');
     }
@@ -122,8 +189,20 @@ class BankCreationService {
     if (entries.isEmpty) throw StateError('所选学科没有可用章节');
     final chapters = <_BuildChapter>[];
     onProgress?.call(const BankProgress(stage: '读取课程目录'));
-    for (final entry in entries) {
+    for (final (index, entry) in entries.indexed) {
       cancellation?.check();
+      await SyncCancellation.checkpoint();
+      final cache = refresh == null
+          ? null
+          : File(p.join(directory.path, 'entry-$index.json'));
+      if (cache != null && await cache.exists()) {
+        final rows = jsonDecode(await cache.readAsString()) as List;
+        for (final r in rows) {
+          chapters.add(_BuildChapter(entry, r[0], r[1], r[2], r[3], r[4]));
+        }
+        continue;
+      }
+      refresh?.beforeRequest();
       final entryChapters = <_BuildChapter>[];
       onProgress?.call(BankProgress(stage: '读取课程目录', chapter: entry.name));
       try {
@@ -191,6 +270,17 @@ class BankCreationService {
             collectChapter(subject, []);
           }
         }
+        if (cache != null) {
+          final tmp = File('${cache.path}.tmp');
+          await tmp.writeAsString(
+            jsonEncode([
+              for (final c in entryChapters)
+                [c.subjectId, c.subjectName, c.id, c.title, c.count],
+            ]),
+            flush: true,
+          );
+          await tmp.rename(cache.path);
+        }
         chapters.addAll(entryChapters);
         run.successes.add(
           BankCreationSuccess(bankName: name, stage: '课程目录', item: entry.name),
@@ -219,24 +309,45 @@ class BankCreationService {
         ? chapters.fold<int>(0, (sum, c) => sum + c.count!)
         : 0;
     final output = File(p.join(directory.path, '$bankId.sqlite'));
-    if (await output.exists()) throw StateError('暂存输出文件已存在');
+    final resume = await output.exists();
+    if (resume && refresh == null) {
+      throw StateError('暂存输出文件已存在');
+    }
     final db = await openDatabase(output.path, singleInstance: false);
     var fetchedQuestions = 0;
+    var startChapter = 0;
     try {
-      await YkbBankSyncService.createSchema(db);
-      await db.rawQuery('PRAGMA foreign_keys = ON');
-      await db.insert('BankMeta', {
-        'bank_id': bankId,
-        'name': name,
-        'version': version,
-        'schema_version': 1,
-        'generated_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
-        'source': 'ykb-created',
-      });
-      for (final row in identities) {
-        await db.insert('Identity', row);
+      if (resume) {
+        await db.rawQuery('PRAGMA foreign_keys = ON');
+        final progress = (await db.query('RefreshProgress')).single;
+        startChapter = progress['next_chapter'] as int;
+        fetchedQuestions = progress['fetched'] as int;
+        if (startChapter < 0 || startChapter > chapters.length) {
+          throw const FormatException('暂存章节位置无效');
+        }
+      } else {
+        await YkbBankSyncService.createSchema(db);
+        await db.rawQuery('PRAGMA foreign_keys = ON');
+        await db.insert('BankMeta', {
+          'bank_id': bankId,
+          'name': name,
+          'version': version,
+          'schema_version': 1,
+          'generated_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          'source': 'ykb-created',
+        });
+        for (final row in identities) {
+          await db.insert('Identity', row);
+        }
+        if (refresh != null) {
+          await db.execute(
+            'CREATE TABLE RefreshProgress(next_chapter INTEGER, fetched INTEGER)',
+          );
+          await db.insert('RefreshProgress', {'next_chapter': 0, 'fetched': 0});
+        }
       }
-      for (var i = 0; i < chapters.length; i++) {
+      for (var i = startChapter; i < chapters.length; i++) {
+        refresh?.beforeRequest(remaining: chapters.length - i);
         cancellation?.check();
         await SyncCancellation.checkpoint();
         final chapter = chapters[i];
@@ -269,6 +380,7 @@ class BankCreationService {
             );
             cancellation?.check();
             await pacing.requestDelay();
+            refresh?.beforeRequest(remaining: chapters.length - i);
             result = await fetchChapter(
               chapter.entry.data,
               chapter.id,
@@ -308,6 +420,8 @@ class BankCreationService {
               'chapter_id': chapter.id,
               'total': 0,
             }, conflictAlgorithm: ConflictAlgorithm.ignore);
+            var inserts = txn.batch();
+            var buffered = 0;
             for (final question in questions) {
               final row = YkbBankSyncService.questionRow(
                 question,
@@ -320,19 +434,35 @@ class BankCreationService {
               row['user_answer'] = '';
               row['cut_question'] = '0';
               row['is_collection_question'] = '0';
-              await txn.insert(
+              inserts.insert(
                 'Question',
                 row,
                 conflictAlgorithm: ConflictAlgorithm.ignore,
               );
-              await txn.insert('IdentityQuestion', {
+              inserts.insert('IdentityQuestion', {
                 'identity_id': chapter.entry.id,
                 'subject_id': chapter.subjectId,
                 'chapter_id': chapter.id,
                 'question_id': row['id'],
               }, conflictAlgorithm: ConflictAlgorithm.ignore);
+              if (++buffered == 64) {
+                await inserts.apply(noResult: true);
+                inserts = txn.batch();
+                buffered = 0;
+                cancellation?.check();
+                await SyncCancellation.checkpoint();
+                await Future<void>.delayed(Duration.zero);
+              }
+            }
+            if (buffered != 0) await inserts.apply(noResult: true);
+            if (refresh != null) {
+              await txn.update('RefreshProgress', {
+                'next_chapter': i + 1,
+                'fetched': fetchedQuestions + questions.length,
+              });
             }
           });
+          if (refresh != null) refresh.completed++;
           fetchedQuestions += questions.length;
           run.successes.add(
             BankCreationSuccess(
@@ -343,6 +473,8 @@ class BankCreationService {
               questions: questions.length,
             ),
           );
+        } on BankRefreshPaused {
+          rethrow;
         } on SyncCancelled {
           rethrow;
         } on BankTaskCancelled {
@@ -393,17 +525,26 @@ class BankCreationService {
             await db.rawQuery('SELECT COUNT(*) FROM Question'),
           ) ??
           0;
-      if ((await db.rawQuery('PRAGMA integrity_check')).first.values.first !=
-              'ok' ||
-          (await db.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
-        throw const FormatException('生成题库校验失败');
-      }
-    } catch (_) {
+      await SyncCancellation.checkpoint();
+      if (refresh != null) await db.execute('DROP TABLE RefreshProgress');
       await db.close();
+      // 复用完整校验，Android 由独立只读连接扫描，不占用前台 SQL worker。
+      final validation = await QuestionBankDatabaseManager().validateFile(
+        output.path,
+        expectedBankId: bankId,
+      );
+      if (!validation.isValid) {
+        throw FormatException('生成题库校验失败：${validation.message}');
+      }
+    } catch (error) {
+      if (db.isOpen) await db.close();
+      if (refresh != null &&
+          (error is BankRefreshPaused || error is SyncCancelled)) {
+        rethrow;
+      }
       if (await output.exists()) await output.delete();
       rethrow;
     }
-    await db.close();
     return output;
   }
 

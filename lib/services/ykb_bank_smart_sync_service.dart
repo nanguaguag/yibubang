@@ -68,6 +68,9 @@ class YkbBankSmartSyncResult {
     final restrictedText = restrictedChapters > 0
         ? '，跳过 $restrictedChapters 章无权限'
         : '';
+    if (!installed && remainingChapters > 0) {
+      return '本批已处理 $processedChapters 章$restrictedText，剩余 $remainingChapters 章待续传';
+    }
     if (!installed) {
       return '检查 $manifestChapters 章，暂无需更新的题库内容$restrictedText'
           '（剩余 $remainingChapters 章，${elapsedMs}ms）';
@@ -98,6 +101,7 @@ class YkbBankSmartSyncService {
   YkbBankSmartSyncService._internal();
 
   static const String keyEnabled = 'sync_bank_smart_enabled';
+  static const _restrictedRetryMs = 7 * 24 * 60 * 60 * 1000;
   static const int _pendingTtlMs = 24 * 60 * 60 * 1000;
   static const int _defaultMaxChapters = 12;
   static const int _maxRequestsPerRun = 28;
@@ -395,9 +399,24 @@ class YkbBankSmartSyncService {
         final nodes = await creation.identities();
         final root = BankIdentityNode.find(nodes, resolvedBank.identityId);
         if (root == null) throw StateError('远端身份不存在');
-        final directory = await Directory.systemTemp.createTemp(
-          'bank-refresh-',
-        );
+        final refresh = manual
+            ? null
+            : await BankRefreshWindow.open(
+                bankId: resolvedBank.bankId,
+                scope: jsonEncode([
+                  prefs.getString('user_id'),
+                  resolvedBank.contentHash,
+                  resolvedBank.version,
+                  root.refreshIdentity,
+                ]),
+                chapterLimit: max(1, maxChapters ?? _defaultMaxChapters),
+                requestLimit: _maxRequestsPerRun,
+              );
+        final directory =
+            refresh?.directory ??
+            await Directory.systemTemp.createTemp('bank-refresh-');
+        var preserve = false;
+        var built = false;
         try {
           final file = await creation.build(
             root: root,
@@ -405,13 +424,15 @@ class YkbBankSmartSyncService {
             name: resolvedBank.name,
             version: QuestionBankFileService.nextVersion(resolvedBank.version),
             directory: directory,
+            refresh: refresh,
             onProgress: onProgress,
             pacing: SyncPacing(
               jitterEnabled: prefs.getBool('sync_ykb_jitter_enabled') ?? false,
               pacingEnabled: prefs.getBool('sync_ykb_pacing_enabled') ?? false,
             ),
           );
-          final added = await _addedBetween(resolvedBank.localPath, file.path);
+          built = true;
+          await SyncCancellation.checkpoint();
           Future<void> markChecked() =>
               _saveBankState(userDb, resolvedBank.bankId, {
                 'last_sync_at': nowMs,
@@ -421,16 +442,24 @@ class YkbBankSmartSyncService {
                     nowMs + const Duration(hours: 6).inMilliseconds,
                 'last_error': null,
               });
-          if (!await QuestionBankFileService.hasChanges(
+          final changed = await QuestionBankFileService.hasChanges(
             resolvedBank.localPath,
             file.path,
-          )) {
+          );
+          await SyncCancellation.checkpoint();
+          if (!changed) {
             await markChecked();
             onProgress?.call(
               const BankProgress(stage: '题库内容已是最新', finished: true),
             );
-            return YkbBankSmartSyncResult(elapsedMs: sw.elapsedMilliseconds);
+            return YkbBankSmartSyncResult(
+              requestsUsed: refresh?.requests ?? 0,
+              processedChapters: refresh?.completed ?? 0,
+              elapsedMs: sw.elapsedMilliseconds,
+            );
           }
+          final added = await _addedBetween(resolvedBank.localPath, file.path);
+          await SyncCancellation.checkpoint();
           onProgress?.call(const BankProgress(stage: '比较与合并题库'));
           await QuestionBankRepository().importFile(
             file.path,
@@ -440,11 +469,27 @@ class YkbBankSmartSyncService {
           onProgress?.call(const BankProgress(stage: '同步完成', finished: true));
           return YkbBankSmartSyncResult(
             installed: true,
+            requestsUsed: refresh?.requests ?? 0,
+            processedChapters: refresh?.completed ?? 0,
             elapsedMs: sw.elapsedMilliseconds,
             addedQuestions: added,
           );
+        } on BankRefreshPaused catch (pause) {
+          preserve = true;
+          return YkbBankSmartSyncResult(
+            directoryPending: pause.remaining == 0,
+            remainingChapters: pause.remaining,
+            processedChapters: refresh!.completed,
+            requestsUsed: refresh.requests,
+            elapsedMs: sw.elapsedMilliseconds,
+          );
+        } on SyncCancelled {
+          preserve = refresh != null && !built;
+          rethrow;
         } finally {
-          await directory.delete(recursive: true);
+          if (!preserve && await directory.exists()) {
+            await directory.delete(recursive: true);
+          }
         }
       }
 
@@ -475,6 +520,15 @@ class YkbBankSmartSyncService {
         userDb,
         resolvedBank.bankId,
       );
+      // 203 描述的是当前账号权限。换号后不能沿用上个账号的冷却状态。
+      final restrictedHash =
+          'restricted:${_sha256(prefs.getString('user_id') ?? '')}';
+      for (final state in chapterStates.values) {
+        if (state['match_method'] == 'restricted' &&
+            state['remote_hash'] != restrictedHash) {
+          state['last_synced_at'] = 0;
+        }
+      }
       final bankDb = await QuestionBankDatabaseManager().openBank(
         resolvedBank.bankId,
       );
@@ -569,6 +623,18 @@ class YkbBankSmartSyncService {
           'manifest_cursor_identity': null,
         },
       };
+      // 兼容旧队列，未过期且版本未变的 203 不再占用续传预算。
+      if (manifest == null) {
+        pending.removeWhere((chapter) {
+          final saved = chapterStates[chapter.id];
+          return saved != null &&
+              saved['match_method'] == 'restricted' &&
+              saved['remote_count'] == chapter.count &&
+              saved['remote_updated_at'] == chapter.updatedAt &&
+              nowMs - ((saved['last_synced_at'] as num?)?.toInt() ?? 0) <
+                  _restrictedRetryMs;
+        });
+      }
       final allPending = List<_RemoteChapter>.from(pending);
       await _saveBankState(userDb, resolvedBank.bankId, {
         ...manifestState,
@@ -630,7 +696,7 @@ class YkbBankSmartSyncService {
             _chapterStateRow(
               resolvedBank.bankId,
               rc,
-              'restricted',
+              restrictedHash,
               '',
               '',
               rc.title,
@@ -755,6 +821,7 @@ class YkbBankSmartSyncService {
         final journal = staging;
         await QuestionBankRepository().importFile(
           staging.path,
+          fromSyncStaging: true,
           expectedBankId: resolvedBank.bankId,
           versionOverride: deltaVersion,
           updateEnabled: false,
@@ -776,12 +843,20 @@ class YkbBankSmartSyncService {
         installed = true;
         await staging.discard();
       } else {
-        await _upsertChapterStates(userDb, chapterStateUpdates);
-        await _saveBankState(userDb, resolvedBank.bankId, {
-          ...values,
-          // 正式安装前保留完整网络队列，丢失暂存文件时可重放全部章节。
-          if (staging.states.isNotEmpty)
-            'pending_json': await _encodePendingAsync(allPending),
+        // 正式安装前保留所有需要重放的内容章。无权限和仅核对状态的章
+        // 已在用户库提交，无需依赖暂存文件，不能再次排到未处理章节之前。
+        if (staging.states.isNotEmpty) {
+          final completed = {
+            for (final row in [...restrictedStates, ...stateOnly])
+              row['remote_chapter_id'],
+          };
+          values['pending_json'] = await _encodePendingAsync(
+            allPending.where((rc) => !completed.contains(rc.id)).toList(),
+          );
+        }
+        await userDb.transaction((tx) async {
+          await _upsertChapterStates(tx, chapterStateUpdates);
+          await _saveBankState(tx, resolvedBank.bankId, values);
         });
       }
       onProgress?.call(
@@ -1019,7 +1094,6 @@ class YkbBankSmartSyncService {
     final pending = <_RemoteChapter>[];
     final lastChapterId = prefs.getString('lastChapterId') ?? '';
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    const restrictedRetryMs = 7 * 24 * 60 * 60 * 1000;
     for (final leaf in unique) {
       final state = chapterStates[leaf.id];
       if (state != null &&
@@ -1031,7 +1105,7 @@ class YkbBankSmartSyncService {
         final method = state['match_method']?.toString() ?? '';
         final lastSynced = (state['last_synced_at'] as num?)?.toInt() ?? 0;
         // 无权限章节按周重试；期间不占用请求预算。
-        if (method != 'restricted' || nowMs - lastSynced < restrictedRetryMs) {
+        if (method != 'restricted' || nowMs - lastSynced < _restrictedRetryMs) {
           continue;
         }
         pending.add(leaf);

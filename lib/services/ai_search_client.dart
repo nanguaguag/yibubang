@@ -241,6 +241,15 @@ class AiSearchClient implements AiSearchGateway, AiModelGateway {
     }
   }
 
+  static Future<String> _readErrorBody(Stream<List<int>> stream) async {
+    final bytes = <int>[];
+    await for (final chunk in stream) {
+      bytes.addAll(chunk.take(65536 - bytes.length));
+      if (bytes.length >= 65536) break;
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
   @override
   Stream<AiStreamEvent> search(
     String question,
@@ -292,7 +301,10 @@ class AiSearchClient implements AiSearchGateway, AiModelGateway {
           .send(request)
           .timeout(const Duration(seconds: 25));
       if (response.statusCode != 200) {
-        final body = await response.stream.bytesToString();
+        // 错误代理可能只返回响应头，限制等待时间和错误正文内存。
+        final body = await _readErrorBody(
+          response.stream,
+        ).timeout(const Duration(seconds: 15));
         throw _error(response.statusCode, body);
       }
       var complete = false;

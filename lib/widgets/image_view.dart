@@ -163,11 +163,27 @@ class _FullScreenImageViewState extends State<FullScreenImageView> {
     // 读取或下载图片
     final List<int> bytes;
     if (url.startsWith('http://') || url.startsWith('https://')) {
-      final response = await http.get(Uri.parse(url));
+      final client = http.Client();
+      final http.Response response;
+      try {
+        response = await client
+            .get(Uri.parse(url))
+            .timeout(const Duration(seconds: 30));
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('图片下载失败，请重试')));
+        }
+        return;
+      } finally {
+        client.close();
+      }
       if (response.statusCode != 200) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('下载失败')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('下载失败')));
         return;
       }
       bytes = response.bodyBytes;

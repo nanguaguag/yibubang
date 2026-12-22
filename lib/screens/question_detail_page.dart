@@ -377,11 +377,17 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
         _isLeaving = true;
         final controller = _controller;
         var popped = false;
+        Timer? saving;
         try {
           if (controller.mode == 2) {
             final confirmed = await controller.confirmLeaveTest(context);
             if (confirmed != true || !context.mounted) return;
           }
+          saving = Timer(const Duration(milliseconds: 400), () {
+            if (!mounted) return;
+            _switchBannerTimer?.cancel();
+            _switchBannerNotifier.value = '正在保存答题记录…';
+          });
           await controller.finishTestAndFlush();
           if (context.mounted) {
             Navigator.of(context).pop(_currentChapter);
@@ -389,11 +395,18 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
           }
         } catch (e) {
           if (context.mounted) {
-            ScaffoldMessenger.of(context)
-                .showSnackBar(SnackBar(content: Text('保存或交卷失败：$e')));
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text('保存或交卷失败：$e')));
           }
         } finally {
-          if (!popped) _isLeaving = false;
+          saving?.cancel();
+          if (!popped) {
+            _isLeaving = false;
+            if (mounted && _switchBannerNotifier.value == '正在保存答题记录…') {
+              _switchBannerNotifier.value = null;
+            }
+          }
         }
       },
       child: ValueListenableBuilder<double>(

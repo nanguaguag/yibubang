@@ -1,18 +1,61 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:archive/archive.dart';
+import 'dart:isolate';
+import 'dart:typed_data';
+
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:sqflite/sqflite.dart';
 
 import '../db/database_helper.dart';
-import '../db/cloud_outbox.dart';
+import '../db/record_sync_service.dart';
+import '../db/user_database_coordinator.dart';
 import '../models/cloud_backup.dart';
 import 'cloud_sync_service.dart';
 import 'sync_cancellation.dart';
+
+// 顶层函数隔离闭包捕获。后台流式读取，主 Isolate 只接收压缩结果。
+Future<(String, int, List<int>)> encodeSnapshotFile(String path) =>
+    Isolate.run(() async {
+      final file = File(path);
+      final digest = await sha256.bind(file.openRead()).first;
+      final bytes = await file
+          .openRead()
+          .transform(gzip.encoder)
+          .fold<BytesBuilder>(
+            BytesBuilder(copy: false),
+            (buffer, chunk) => buffer..add(chunk),
+          );
+      return (digest.toString(), await file.length(), bytes.takeBytes());
+    });
+
+Future<List<int>> _decodeSnapshot(List<int> compressed, String checksum) =>
+    Isolate.run(() {
+      final bytes = gzip.decode(compressed);
+      if (checksum.isNotEmpty && sha256.convert(bytes).toString() != checksum) {
+        throw StateError('校验和不匹配，备份文件可能损坏');
+      }
+      return bytes;
+    });
+
+/// 先在用户库协调区内确认 WAL 已完整合并并复制快照，压缩与上传不占锁。
+Future<(String, int, List<int>)> encodeUserSnapshot() async {
+  final temp = await Directory.systemTemp.createTemp('ybb-snapshot-');
+  try {
+    final snapshot = await UserDatabaseCoordinator.instance.run(() async {
+      final db = await UserDBHelper().database;
+      final result = await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+      if (result.single.values.first != 0) throw StateError('用户库正被占用，请稍后重试');
+      return File(db.path).copy(p.join(temp.path, 'user_data.sqlite'));
+    });
+    await SyncCancellation.checkpoint();
+    return await encodeSnapshotFile(snapshot.path);
+  } finally {
+    await temp.delete(recursive: true);
+  }
+}
 
 /// Cloudflare R2 整库冷备快照管理服务
 class CloudBackupService extends ChangeNotifier {
@@ -122,7 +165,7 @@ class CloudBackupService extends ChangeNotifier {
     if (!syncService.isConfigured) {
       return const BackupResult(success: false, message: '请先登录云同步账号');
     }
-    if (_isBackingUp) {
+    if (_isBackingUp || _isRestoring) {
       return const BackupResult(success: false, message: '正在备份中，请稍候');
     }
 
@@ -132,36 +175,16 @@ class CloudBackupService extends ChangeNotifier {
 
     try {
       await SyncCancellation.checkpoint();
-      final db = await UserDBHelper().database;
-      // 1. 执行 WAL checkpoint 截断，保证所有写入完全落入主 db 文件
-      try {
-        await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
-      } catch (e) {
-        debugPrint('[CloudBackupService] wal_checkpoint warning: $e');
-      }
-
-      // 2. 定位 user_data.sqlite 文件
-      final dbDir = await getDatabasesPath();
-      final dbFile = File(p.join(dbDir, 'user_data.sqlite'));
-      if (!await dbFile.exists()) {
-        throw StateError('用户数据库文件不存在');
-      }
-
-      final rawBytes = await dbFile.readAsBytes();
+      final token = syncService.deviceToken;
+      final (rawSha256, rawSize, compressedBytes) = await encodeUserSnapshot();
       await SyncCancellation.checkpoint();
-      final rawSha256 = sha256.convert(rawBytes).toString();
-
-      // 3. GZip 压缩
-      final compressedBytes = GZipEncoder().encode(rawBytes);
-      if (compressedBytes == null) {
-        throw StateError('数据库压缩失败');
-      }
+      if (token != syncService.deviceToken) throw StateError('云同步账号已切换');
 
       final now = DateTime.now().millisecondsSinceEpoch;
       final maxRetained = await getMaxRetained();
 
       // 4. 上传至 Cloudflare Worker R2 端点 (支持主备容灾轮询)
-      final deviceToken = syncService.deviceToken ?? '';
+      final deviceToken = token ?? '';
       http.StreamedResponse? streamedResponse;
       String responseBody = '';
       Object? lastEx;
@@ -169,6 +192,7 @@ class CloudBackupService extends ChangeNotifier {
       for (final base in syncService.endpoints) {
         await SyncCancellation.checkpoint();
         final serverUrl = base.replaceAll(RegExp(r'/+$'), '');
+        if (token != syncService.deviceToken) throw StateError('云同步账号已切换');
         final uploadUri = Uri.parse('$serverUrl/api/backup/upload');
         final request = http.Request('POST', uploadUri)
           ..headers.addAll({
@@ -176,7 +200,7 @@ class CloudBackupService extends ChangeNotifier {
             'Content-Type': 'application/gzip',
             'X-Backup-Checksum': rawSha256,
             'X-Backup-Timestamp': now.toString(),
-            'X-Backup-Size': rawBytes.length.toString(),
+            'X-Backup-Size': rawSize.toString(),
             'X-Max-Retained': maxRetained.toString(),
           })
           ..bodyBytes = compressedBytes;
@@ -274,7 +298,7 @@ class CloudBackupService extends ChangeNotifier {
   Future<bool> restoreBackup(String filename) async {
     final syncService = CloudSyncService.instance;
     if (!syncService.isConfigured) return false;
-    if (_isRestoring) return false;
+    if (_isRestoring || _isBackingUp) return false;
 
     _isRestoring = true;
     _lastError = null;
@@ -304,48 +328,9 @@ class CloudBackupService extends ChangeNotifier {
       final expectedChecksum = res.headers['x-backup-checksum'] ?? '';
       final compressedBytes = res.bodyBytes;
 
-      // 解压
-      final decompressedBytes = GZipDecoder().decodeBytes(compressedBytes);
-      if (expectedChecksum.isNotEmpty) {
-        final actualChecksum = sha256.convert(decompressedBytes).toString();
-        if (actualChecksum != expectedChecksum) {
-          throw StateError('校验和不匹配，备份文件可能损坏');
-        }
-      }
-
-      // 关闭数据库并替换
-      await UserDBHelper().close();
-
-      final dbDir = await getDatabasesPath();
-      final targetPath = p.join(dbDir, 'user_data.sqlite');
-      final backupPath = p.join(dbDir, 'user_data.sqlite.restore_bak');
-
-      final targetFile = File(targetPath);
-      if (await targetFile.exists()) {
-        await targetFile.copy(backupPath);
-      }
-
-      try {
-        await targetFile.writeAsBytes(decompressedBytes, flush: true);
-        // 清理旧的 wal 和 shm 文件
-        final walFile = File('$targetPath-wal');
-        final shmFile = File('$targetPath-shm');
-        if (await walFile.exists()) await walFile.delete();
-        if (await shmFile.exists()) await shmFile.delete();
-
-        // 重新开启数据库并保证结构健康
-        final newDb = await UserDBHelper().database;
-        await CloudOutbox.install(newDb);
-        debugPrint('[CloudBackupService] 整库恢复成功: $filename');
-        return true;
-      } catch (err) {
-        // 回滚
-        final bakFile = File(backupPath);
-        if (await bakFile.exists()) {
-          await bakFile.copy(targetPath);
-        }
-        rethrow;
-      }
+      final bytes = await _decodeSnapshot(compressedBytes, expectedChecksum);
+      if (deviceToken != syncService.deviceToken) throw StateError('云同步账号已切换');
+      return await RecordSyncService.replaceDatabaseBytes(bytes);
     } catch (e) {
       _lastError = e.toString();
       debugPrint('[CloudBackupService] 恢复备份失败: $e');

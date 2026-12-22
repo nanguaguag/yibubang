@@ -125,3 +125,71 @@ test('流水删除分页传递，旧设备与重复事件无法复活，账户�
   assert.equal((await pullChanges(db,'other',0)).pull_activities.length,1);
   sqlite.close();
 });
+
+test('跨事务中断后按客户端缩批重放，确认、投影和拉取一致', async () => {
+  const { db, sqlite } = fixture();
+  try {
+    await pushMutations(db, 'u', 'd', [], 0);
+    const events = Array.from({ length: 500 }, (_, i) => ({
+      ...mutation(i + 1, i % 2 ? { timestamp: 1, question_id: 'q' + (i-1) } : { status: 1 }, 'q' + i),
+      kind: i % 2 ? 'activity' : 'question',
+    }));
+    const batch = db.batch;
+    let count = 0;
+    db.batch = statements => {
+      if (++count === 2) throw Error('interrupted');
+      return batch(statements);
+    };
+    await assert.rejects(pushMutations(db, 'u', 'd', events, 1), /interrupted/);
+    const partial = sqlite.prepare('SELECT count(*) AS n FROM sync_mutations WHERE applied=1').get().n;
+    assert.equal(partial, sqlite.prepare('SELECT count(*) AS n FROM sync_changes').get().n);
+    for (let i = 0; i < events.length; i += 150) {
+      const part = events.slice(i, i + 150);
+      assert.deepEqual(await pushMutations(db, 'u', 'd', part, 2), part.map(m => m.seq));
+    }
+    const page = await pullChanges(db, 'u', 0);
+    assert.equal(page.pull_questions.length, 250);
+    assert.equal(page.pull_activities.length, 250);
+    assert.equal(page.has_more, false);
+    assert.equal((await pullChanges(db, 'u', page.next_cursor)).pull_questions.length, 0);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test('重复序号、跨账号或未完成事件均不能得到确认', async () => {
+  const { db, sqlite } = fixture();
+  try {
+    const event = mutation(1, { status: 1 });
+    await assert.rejects(pushMutations(db, 'u', 'd', [event, event], 1), /Duplicate/);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM sync_mutations').get().n, 0);
+    assert.deepEqual(await pushMutations(db, 'u', 'd', [event], 2), [1]);
+    await assert.rejects(pushMutations(db, 'v', 'd', [event], 3), /Unconfirmed/);
+    sqlite.exec('UPDATE sync_mutations SET applied=0');
+    await assert.rejects(pushMutations(db, 'u', 'd', [event], 4), /Unconfirmed/);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test('空拉取页不访问业务表，单类变更只查询对应业务表', async () => {
+  const { db, sqlite } = fixture();
+  try {
+    await pushMutations(db, 'u', 'd', [mutation(1, {status: 1})], 1);
+    const prepare = db.prepare;
+    const reads = [];
+    db.prepare = sql => {
+      if (sql.includes('JOIN sync_')) reads.push(sql);
+      return prepare(sql);
+    };
+    const page = await pullChanges(db, 'u', 0);
+    assert.equal(reads.length, 1);
+    assert.match(reads[0], /JOIN sync_questions/);
+    reads.length = 0;
+    const empty = await pullChanges(db, 'u', page.next_cursor);
+    assert.equal(empty.next_cursor, page.next_cursor);
+    assert.equal(reads.length, 0);
+  } finally {
+    sqlite.close();
+  }
+});

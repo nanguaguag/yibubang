@@ -104,6 +104,31 @@ void main() {
         client.dispose();
       },
     );
+    testWidgets('AI 错误响应只有头部时也会超时', (tester) async {
+      const base = 'https://example.test';
+      SharedPreferences.setMockInitialValues({
+        'ai_device_registered': base,
+        'ai_installation_id': 'fixture',
+        'ai_installation_secret': 'fixture',
+      });
+      final stalled = StreamController<List<int>>();
+      final client = AiSearchClient(
+        baseUrl: base,
+        clientFactory: () => MockClient.streaming(
+          (_, __) async => http.StreamedResponse(stalled.stream, 503),
+        ),
+      );
+      final result = expectLater(
+        client.search('test', [], 'request_001').toList(),
+        throwsA(isA<TimeoutException>()),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 16));
+      await result;
+      await stalled.close();
+      client.dispose();
+    });
+
     test('EOF without terminal done preserves an explicit failure', () async {
       SharedPreferences.setMockInitialValues({});
       final client = AiSearchClient(

@@ -316,7 +316,7 @@ class NoteService {
       request.fields.addAll(fields);
       request.files.add(await http.MultipartFile.fromPath('file', file.path));
 
-      debugPrint('[NoteService] uploadImage start for ${file.path}');
+      debugPrint('[NoteService] uploadImage start');
       final client = http.Client();
       final http.Response response;
       try {
@@ -327,9 +327,7 @@ class NoteService {
         client.close();
       }
       final bodyStr = utf8.decode(response.bodyBytes);
-      debugPrint(
-        '[NoteService] uploadImage response (${response.statusCode}): $bodyStr',
-      );
+      debugPrint('[NoteService] uploadImage response (${response.statusCode})');
 
       final data = jsonDecode(bodyStr);
       final code = data['code']?.toString() ?? '';
@@ -778,14 +776,14 @@ class NoteService {
       }
     }
 
-    debugPrint('[NoteService] calling pushNote with params: $params');
+    debugPrint('[NoteService] calling pushNote');
     final resp = await basicReq(
       '/allQuestion/Note/pushNote',
       params,
       expectedOwner: owner,
       method: 'POST',
     );
-    debugPrint('[NoteService] pushNote result: $resp');
+    debugPrint('[NoteService] pushNote code: ${resp['code']}');
     final code = resp['code']?.toString() ?? 'protocol_error';
     final rawResp = const JsonEncoder.withIndent('  ').convert(resp);
     SyncResponseCache.instance.record(
@@ -820,8 +818,8 @@ class NoteService {
               'response': resp,
             }),
           },
-          where: 'id=?',
-          whereArgs: [item.id],
+          where: "id=? AND owner_user_id=? AND queue_state='sending'",
+          whereArgs: [item.id, owner],
         );
         return false;
       }
@@ -890,8 +888,8 @@ class NoteService {
         'last_error': resp['message']?.toString() ?? 'Code ${resp['code']}',
         'last_response': rawResp,
       },
-      where: 'id = ?',
-      whereArgs: [item.id],
+      where: "id=? AND owner_user_id=? AND queue_state='sending'",
+      whereArgs: [item.id, owner],
     );
 
     return false;
@@ -1002,8 +1000,8 @@ class NoteService {
         'last_error': resp['message']?.toString() ?? 'Code ${resp['code']}',
         'last_response': rawResp,
       },
-      where: 'id = ?',
-      whereArgs: [item.id],
+      where: "id=? AND owner_user_id=? AND queue_state='sending'",
+      whereArgs: [item.id, owner],
     );
 
     return false;

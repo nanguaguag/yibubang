@@ -151,12 +151,6 @@ class DatabaseHelper {
     }
   }
 
-  // Insert data into table
-  Future<int> insert(String table, Map<String, dynamic> data) async {
-    final db = await database;
-    return await db.insert(table, data);
-  }
-
   // Get all records from a table
   Future<List<Map<String, dynamic>>> getAll(String table) async {
     final db = await database;
@@ -194,23 +188,6 @@ class DatabaseHelper {
     );
     // 返回查询结果中的第一个值
     return Sqflite.firstIntValue(count) ?? 0;
-  }
-
-  // Update a record
-  Future<int> update(
-    String table,
-    Map<String, dynamic> data,
-    String condition,
-    List<dynamic> args,
-  ) async {
-    final db = await database;
-    return await db.update(table, data, where: condition, whereArgs: args);
-  }
-
-  // Delete a record
-  Future<int> delete(String table, String condition, List<dynamic> args) async {
-    final db = await database;
-    return await db.delete(table, where: condition, whereArgs: args);
   }
 
   Future<String> getDatabasePath() async {

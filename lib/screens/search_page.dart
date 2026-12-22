@@ -8,14 +8,15 @@ import '../repositories/question_search_repository.dart';
 import 'question_detail_page.dart';
 
 class QuestionSearchPage extends StatefulWidget {
-  const QuestionSearchPage({super.key});
+  final QuestionSearchRepository? repository;
+  const QuestionSearchPage({super.key, this.repository});
 
   @override
   State<QuestionSearchPage> createState() => _QuestionSearchPageState();
 }
 
 class _QuestionSearchPageState extends State<QuestionSearchPage> {
-  final QuestionSearchRepository _repository = QuestionSearchRepository();
+  late final _repository = widget.repository ?? QuestionSearchRepository();
   final TextEditingController _controller = TextEditingController();
 
   String _keyword = '';
@@ -25,8 +26,9 @@ class _QuestionSearchPageState extends State<QuestionSearchPage> {
   String? _error;
   List<String> _history = <String>[];
 
-  // 分页状态：每个题库当前已加载条数，及是否已加载完。
-  final Map<String, int> _offsets = <String, int>{};
+  // 分页游标按库隔离，迟到的旧请求不得修改当前查询。
+  int _generation = 0;
+  final Map<String, String?> _afterIds = {};
   final Set<String> _exhaustedBanks = <String>{};
   final ScrollController _scrollController = ScrollController();
 
@@ -49,11 +51,11 @@ class _QuestionSearchPageState extends State<QuestionSearchPage> {
     super.dispose();
   }
 
-  bool get _hasMore => _offsets.keys.isNotEmpty &&
-      (_exhaustedBanks.length < _offsets.length);
+  bool get _hasMore =>
+      _afterIds.keys.isNotEmpty && (_exhaustedBanks.length < _afterIds.length);
 
   void _onScroll() {
-    if (!_hasMore || _loadingMore) return;
+    if (!_hasMore || _loading || _loadingMore) return;
     final position = _scrollController.position;
     if (position.pixels >= position.maxScrollExtent - 200) {
       _loadMore();
@@ -70,33 +72,40 @@ class _QuestionSearchPageState extends State<QuestionSearchPage> {
     final term = raw.trim();
     if (term.isEmpty) return;
     FocusScope.of(context).unfocus();
+    final generation = ++_generation;
     setState(() {
       _keyword = term;
+      _loadingMore = false;
       _loading = true;
       _error = null;
       _allResults.clear();
-      _offsets.clear();
+      _afterIds.clear();
       _exhaustedBanks.clear();
       _filterType = null;
       _filterSubject = null;
       _filterYear = null;
     });
     _repository.addHistory(term).then((history) {
-      if (mounted) setState(() => _history = history);
+      if (mounted && generation == _generation) {
+        setState(() => _history = history);
+      }
     });
     try {
-      // 初始化各题库偏移，避免多轮并发导致重复/丢失。
       final banks = await _repository.listSearchBanks();
-      if (mounted) {
+      if (!mounted || generation != _generation) return;
+      if (banks.isEmpty) {
         setState(() {
-          for (final bank in banks) {
-            _offsets[bank.bankId] = 0;
-          }
+          _loading = false;
+          _error = '暂无可搜索的题库，请先启用或导入题库';
         });
+        return;
+      }
+      for (final bank in banks) {
+        _afterIds[bank.bankId] = null;
       }
       await _loadPage();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _error = '搜索失败：$e';
         _loading = false;
@@ -105,10 +114,11 @@ class _QuestionSearchPageState extends State<QuestionSearchPage> {
   }
 
   Future<void> _loadPage() async {
-    if (_offsets.isEmpty) return;
+    if (_afterIds.isEmpty) return;
+    final generation = _generation;
     final keyword = _keyword;
     // 取尚未加载完的题库。
-    final pending = _offsets.keys
+    final pending = _afterIds.keys
         .where((bankId) => !_exhaustedBanks.contains(bankId))
         .toList();
     if (pending.isEmpty) return;
@@ -120,11 +130,10 @@ class _QuestionSearchPageState extends State<QuestionSearchPage> {
     }
 
     try {
-      final offsets = {
-        for (final bankId in pending) bankId: _offsets[bankId] ?? 0,
-      };
-      final page = await _repository.loadPage(keyword, offsets);
-      if (!mounted) return;
+      final page = await _repository.loadPage(keyword, {
+        for (final bankId in pending) bankId: _afterIds[bankId],
+      }, isCurrent: () => mounted && generation == _generation);
+      if (!mounted || generation != _generation) return;
       setState(() {
         int added = 0;
         for (final bankId in pending) {
@@ -133,7 +142,7 @@ class _QuestionSearchPageState extends State<QuestionSearchPage> {
             _exhaustedBanks.add(bankId);
             continue;
           }
-          _offsets[bankId] = (_offsets[bankId] ?? 0) + results.length;
+          if (results.isNotEmpty) _afterIds[bankId] = results.last.questionId;
           added += results.length;
           _allResults.addAll(results);
           if (results.length < QuestionSearchRepository.pageSize) {
@@ -148,7 +157,7 @@ class _QuestionSearchPageState extends State<QuestionSearchPage> {
         }
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _loading = false;
         _loadingMore = false;
@@ -693,9 +702,11 @@ class _QuestionSearchPageState extends State<QuestionSearchPage> {
               onPressed: () {
                 _controller.clear();
                 setState(() {
+                  _generation++;
+                  _loading = _loadingMore = false;
                   _keyword = '';
                   _allResults.clear();
-                  _offsets.clear();
+                  _afterIds.clear();
                   _exhaustedBanks.clear();
                   _error = null;
                 });

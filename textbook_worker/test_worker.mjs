@@ -1,7 +1,7 @@
 import {webcrypto, createHash, createHmac} from 'node:crypto';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-globalThis.crypto = webcrypto;
+globalThis.crypto ??= webcrypto;
 const source=fs.readFileSync(new URL('./worker.js',import.meta.url),'utf8');
 const {default:worker}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
 const key='textbooks/tb_123456789abc/123456789abcdef0/pages/0001.webp';

@@ -95,10 +95,13 @@ class RecordSyncService {
   }
 
   /// 导入做题记录（替换）。返回是否成功。
-  static Future<bool> importReplace(
-    Uint8List zipBytes,
+  static Future<bool> importReplace(Uint8List zipBytes) =>
+      replaceDatabaseBytes(_extractSqlite(zipBytes));
+
+  /// 本地导入与云冷备恢复共用校验、写前日志和回滚流程。
+  static Future<bool> replaceDatabaseBytes(
+    List<int> sqliteBytes,
   ) => UserDatabaseCoordinator.instance.run(() async {
-    final sqliteBytes = _extractSqlite(zipBytes);
     final dbPath = p.join(await getDatabasesPath(), _sqliteFileName);
 
     final staged = File('$dbPath.importing');

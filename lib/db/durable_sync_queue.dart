@@ -102,12 +102,13 @@ class DurableSyncQueue {
 
   /// 判断捕获的异常是否属于「尚未到达服务端或服务端明确拒绝（未落库）」的可安全自动重试错误。
   static bool _isSafePreSendOrAuthError(Object? error, String? responseCode) {
-    if (responseCode == '309') return true;
+    if (error == null && responseCode == '309') return true;
     if (error == null) return false;
-    if (error is SocketException || error is HandshakeException) return true;
+    // 连接在写入后被重置也会抛 SocketException，此时服务端可能已经提交。
+    if (error is HandshakeException) return true;
     final msg = error.toString();
     if (msg.contains('309_TOKEN_EXPIRED') ||
-        msg.contains('SocketException') ||
+        msg.contains('Network unreachable') ||
         msg.contains('Failed host lookup') ||
         msg.contains('Network is unreachable') ||
         msg.contains('Connection refused') ||
@@ -195,12 +196,26 @@ class DurableSyncQueue {
             continue;
           }
           // 先持久化发包状态；进程被杀后保留为待人工核对，不盲目重复非幂等操作。
-          await db.update(
+          final version = [
+            row['id'],
+            account,
+            row['payload'],
+            row['created_at'],
+          ];
+          const match =
+              'id=? AND owner_user_id=? AND payload IS ? AND created_at IS ?';
+          final claimed = await db.update(
             table,
-            {'queue_state': 'sending', 'last_error': '请求进行中；若应用中断，请核对远端后手动重试'},
-            where: 'id=? AND owner_user_id=?',
-            whereArgs: [row['id'], account],
+            {
+              'queue_state': 'sending',
+              'last_error': '请求进行中；若应用中断，请核对远端后手动重试',
+              'last_response': null,
+            },
+            where: "$match AND queue_state='pending' AND next_attempt_at<=?",
+            whereArgs: [...version, DateTime.now().millisecondsSinceEpoch],
           );
+          if (claimed != 1) continue;
+          const where = "$match AND queue_state='sending'";
           bool success = false;
           Object? caughtError;
           String? error;
@@ -216,14 +231,13 @@ class DurableSyncQueue {
             await db.update(
               table,
               {'queue_state': 'pending', 'last_error': null},
-              where: 'id=? AND owner_user_id=? AND payload IS ?',
-              whereArgs: [row['id'], account, row['payload']],
+              where: where,
+              whereArgs: version,
             );
             continue;
           }
           // 同 id 的新 payload 不能被旧请求的确认/失败清掉。
-          final where = 'id=? AND owner_user_id=? AND payload IS ?';
-          final args = [row['id'], account, row['payload']];
+          final args = version;
           if (success) {
             completed =
                 await db.delete(table, where: where, whereArgs: args) > 0 ||
@@ -269,7 +283,10 @@ class DurableSyncQueue {
                 'queue_state': retry >= 5 || uncertain ? 'paused' : 'pending',
                 'next_attempt_at':
                     DateTime.now().millisecondsSinceEpoch + delay * 1000,
-                if (error != null && !hasSpecificError) 'last_error': error,
+                if (uncertain && !hasSpecificError)
+                  'last_error': '提交结果未知，请先核对远端后手动重试'
+                else if (error != null && !hasSpecificError)
+                  'last_error': error,
                 if (error != null &&
                     (latest.isEmpty || latest.single['last_response'] == null))
                   'last_response': jsonEncode({'error': error}),
