@@ -5,7 +5,9 @@
 ## 2026-12-22 客户端 v2.2.7
 
 - [版本说明](../release-notes/v2.2.7.md)覆盖 v2.2.6 后合入的 PR #42–#54、`1a69af4` 同步修复和文档整理。`7c7c8ab` 合入远端章节转场变更。构建号 217，发布标签 `v2.2.7`，分发清单保留所有题库和历史数据字段。
-- 本机 `flutter analyze --no-fatal-infos` 无问题，`flutter test --no-pub` 545 通过、4 跳过。同步后端类型检查及 18 项测试、教材 Worker 测试通过。[发布流程](https://github.com/nanguaguag/yibubang/actions/workflows/release.yml)负责四平台打包和发布，[产物列表](https://github.com/nanguaguag/yibubang/releases/tag/v2.2.7)包含安装包与清单。
+- 本机 `flutter analyze --no-fatal-infos` 无问题，`flutter test --no-pub` 545 通过、4 跳过。同步后端类型检查及 18 项测试、教材 Worker 测试通过。
+- `v2.2.7` 指向 `d10996e`。[发布任务](https://github.com/nanguaguag/yibubang/actions/runs/51076268222)的验证、Android、Windows、Linux 通过。macOS 首次及重试均因 GitHub 托管构建机不足取消，自动发布跳过。三个平台取该任务的产物，macOS 从同一标签在本机隔离构建。使用 GitHub CLI 校验草稿后发布[正式版](https://github.com/nanguaguag/yibubang/releases/tag/v2.2.7)。无需重跑该版本的发布任务。
+- 回下载的八个文件与上传前逐字节一致，四个 APK 正式签名、包名及版本码通过检查，Windows 字体、Linux 可执行文件、macOS 双架构及签名通过检查。更新清单与标签一致。未在用户设备上覆盖安装。
 - macOS 日常和发布工作流共用[打包脚本](../../scripts/build_macos_ci.py)。已在隔离副本对照 v2.2.6 公开包核实签名权限，并验证异常恢复。下次验收时先在独立 macOS 账户用测试凭据验证记住、重开及清除流程。
 - 版本发布未处理历史事件或改动个人数据。M12、M13 仍可通过专项探针复现，Discussion #36 仍缺原始故障现场。
 
