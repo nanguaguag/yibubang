@@ -1,9 +1,8 @@
 name: macOS build
 
+# 日常 push / PR 不再自动触发 macOS 构建，避免 GitHub 免费 macOS arm64 构建机排队 15 分钟超时取消；
+# 正式发版由 release.yml 在推送 v* 标签时自动构建，本工作流仅保留手动触发。
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 jobs:
