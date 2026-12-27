@@ -428,7 +428,7 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
                 _currentChapter.name,
                 overflow: TextOverflow.ellipsis,
               ),
-              centerTitle: true,
+              centerTitle: _shouldCenterChapterTitle(context),
               actions: <Widget>[
                 _buildCutQuestionBtn(),
                 _buildCopyBtn(),
@@ -851,6 +851,16 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
         );
       },
     );
+  }
+
+  bool _shouldCenterChapterTitle(BuildContext context) {
+    final isDesktopPlatform =
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux;
+    final isLandscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+    return isDesktopPlatform || isLandscape;
   }
 
   Widget _buildDesktopNavigation(Widget pageView) {

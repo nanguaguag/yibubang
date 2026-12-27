@@ -354,6 +354,43 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
     );
   }
 
+  /// 与 [CheckboxListTile] / [RadioListTile] 内部控件占位保持像素级一致。
+  Size _leadingControlSize(BuildContext context) {
+    final theme = Theme.of(context);
+    final isMulti = widget.question.type == '2';
+    // Checkbox 在 M3 中默认使用 VisualDensity.standard（40x40），
+    // Radio 默认跟随 ThemeData.visualDensity（桌面端 compact 下为 32x32）。
+    final effectiveDensity = isMulti
+        ? (CheckboxTheme.of(context).visualDensity ??
+              (theme.useMaterial3
+                  ? VisualDensity.standard
+                  : theme.visualDensity))
+        : (RadioTheme.of(context).visualDensity ?? theme.visualDensity);
+    return const Size(
+          kMinInteractiveDimension - 8.0,
+          kMinInteractiveDimension - 8.0,
+        ) +
+        effectiveDensity.baseSizeAdjustment;
+  }
+
+  /// 统一交互态与只读态选项文本样式与对齐方式，避免提交后文本发生位移或换行变化。
+  Widget _buildOptionTitle(
+    BuildContext context,
+    String text, {
+    Color? color,
+  }) {
+    final defaultStyle = DefaultTextStyle.of(context);
+    return Text(
+      text,
+      textAlign: defaultStyle.textAlign,
+      style: TextStyle(
+        color: color,
+        height: defaultStyle.style.height,
+        letterSpacing: defaultStyle.style.letterSpacing,
+      ),
+    );
+  }
+
   /// 只读高亮选项列表
   Widget _buildReadOnlyOptions() {
     final List<dynamic> optionJson = QuestionDetailController.getOptionJson(
@@ -399,30 +436,24 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
       resolvedOptions.add(option);
     }
 
+    final leadingSize = _leadingControlSize(context);
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: resolvedOptions.map((option) {
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              Icon(
-                option['icon'] as IconData,
-                color: option['color'] as Color?,
+        final color = option['color'] as Color?;
+        return MergeSemantics(
+          child: ListTile(
+            leading: SizedBox.fromSize(
+              size: leadingSize,
+              child: Center(
+                child: Icon(option['icon'] as IconData, color: color),
               ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(12.0),
-                  child: Text(
-                    "${option['key']}. ${option['title']}",
-                    textAlign: DefaultTextStyle.of(context).textAlign,
-                    style: TextStyle(
-                      fontSize: 16.5,
-                      color: option['color'] as Color?,
-                    ),
-                  ),
-                ),
-              ),
-            ],
+            ),
+            title: _buildOptionTitle(
+              context,
+              "${option['key']}. ${option['title']}",
+              color: color,
+            ),
           ),
         );
       }).toList(),
@@ -447,16 +478,7 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
           switch (widget.question.type) {
             case '1': // 单选题
               return RadioListTile<String>(
-                title: Text(
-                  "$optKey. $optTitle",
-                  textAlign: DefaultTextStyle.of(context).textAlign,
-                  style: TextStyle(
-                    height: DefaultTextStyle.of(context).style.height,
-                    letterSpacing: DefaultTextStyle.of(context)
-                        .style
-                        .letterSpacing,
-                  ),
-                ),
+                title: _buildOptionTitle(context, "$optKey. $optTitle"),
                 value: optKey,
                 // ignore: deprecated_member_use
                 groupValue: getLastAnswer(widget.userQuestion.userAnswer),
@@ -484,16 +506,7 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
               );
               final bool checked = currentAns.contains(optKey);
               return CheckboxListTile(
-                title: Text(
-                  "$optKey. $optTitle",
-                  textAlign: DefaultTextStyle.of(context).textAlign,
-                  style: TextStyle(
-                    height: DefaultTextStyle.of(context).style.height,
-                    letterSpacing: DefaultTextStyle.of(context)
-                        .style
-                        .letterSpacing,
-                  ),
-                ),
+                title: _buildOptionTitle(context, "$optKey. $optTitle"),
                 value: checked,
                 controlAffinity: ListTileControlAffinity.leading,
                 onChanged: (bool? value) {
@@ -538,10 +551,17 @@ class _QuestionOptionsViewState extends State<QuestionOptionsView> {
     }
 
     return Padding(
-      padding: const EdgeInsets.only(top: 24.0, bottom: 16.0),
-      child: Align(
-        alignment: AlignmentDirectional.centerEnd,
+      padding: const EdgeInsets.only(top: 8.0, bottom: 16.0),
+      child: Center(
         child: FilledButton(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(180, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 12),
+            textStyle: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
           onPressed: () {
             widget.controller.submitAnswer(
               widget.question,
